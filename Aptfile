@@ -1,22 +1,7 @@
-# Aptfile — packages needed by Chromium on Render
-# These are system libraries that Chromium needs to run
-# v92.9.40: chromium-browser binary REMOVED — @sparticuz/chromium ships its
-# own binary (extracted to /tmp at first launch). The apt copy was a second
-# ~400MB browser the free-tier disk never needed. Libraries stay: the
-# sparticuz binary still links against them.
-libx11-xcb1
-libxcomposite1
-libxcursor1
-libxdamage1
-libxi6
-libxtst6
-libnss3
-libcups2
-libxrandr2
-libasound2
-libatk1.0-0
-libgtk-3-0
-libgbm1
-libxshmfence1
-# v84.5.4 — MP4 preview rendering (blender/mp4 endpoint: still → H.264 + AAC)
+# Aptfile — v92.9.41: NO CHROME ON THIS BOX ANYMORE
+# The browser stack (@sparticuz/chromium + puppeteer) moved to the
+# intelligent-scraper service (v4.9.0) — shipping it here breached the
+# free-tier disk. The Chromium system libraries below are GONE with it
+# (nothing links against them now; the scraper carries its own Aptfile).
+# ffmpeg STAYS: the blender/mp4 preview render is local to this service.
 ffmpeg

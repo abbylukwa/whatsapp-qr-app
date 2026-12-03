@@ -7,8 +7,8 @@ services:
     startCommand: npm start
     healthCheckPath: /health
     envVars:
-      - key: PUPPETEER_CACHE_DIR
-        value: /opt/render/project/src/.cache/puppeteer
+      # v92.9.41: PUPPETEER_CACHE_DIR removed — no puppeteer on this
+      # service anymore; the stealth browser lives on intelligent-scraper.
       # v92.9.40: if puppeteer ever arrives as a transitive dep, its own
       # postinstall must NOT download a second Chrome (~400MB disk)
       - key: PUPPETEER_SKIP_DOWNLOAD

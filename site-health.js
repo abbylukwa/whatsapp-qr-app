@@ -262,23 +262,15 @@ function init(logFn, opts = {}){
   log('info', 'sitehealth', `registry: ${s.total} sites — ${s.alive} known alive, ${s.dead} down, ${s.never} unprobed`);
   /* first sweep in the background — never delays boot */
   if (opts.probeOnBoot !== false){
-    /* v92.9.40: WAIT FOR WHATSAPP before the first probe. The probe rides
-     * the scraper's hardened ladder, which can fall through to the bot's
-     * /stealth-fetch — now gated (503) until WhatsApp connects. Probing
-     * during the QR window meant every JS-walled site got marked dead from
-     * a 503, poisoning verdicts for a whole cycle. Poll isReady every 30s
-     * (cap 30min so a never-connecting bot still probes eventually). */
-    const isReady = typeof opts.isReady === 'function' ? opts.isReady : null;
-    const READY_POLL_MS = 30000, READY_MAX_WAIT_MS = 30 * 60 * 1000;
-    const tWait0 = Date.now();
-    const bootProbe = function(){
-      if (isReady && !isReady() && (Date.now() - tWait0) < READY_MAX_WAIT_MS){
-        setTimeout(bootProbe, READY_POLL_MS);
-        return;
-      }
-      probeAll({ all: true }).catch(e => log('warn', 'sitehealth', 'boot probe: ' + e.message));
-    };
-    setTimeout(bootProbe, 90000);   /* v92.9.31: +90s — off the auth-restore + self-test window */
+    /* v92.9.41: the QR-window gate is GONE. It existed because the
+     * scraper's hardened ladder fell through to THIS box's stealth
+     * Chrome, which was gated (503) until WhatsApp connected — probing
+     * during the QR window would have poisoned verdicts with 503s.
+     * Chrome lives on the scraper now (v4.9.0) and its stealth layer is
+     * always available, so the sweep is safe the moment the box boots:
+     * verdicts populate BEFORE the QR is even scanned. Keeps the +90s
+     * delay — off the auth-restore + self-test window. */
+    setTimeout(() => probeAll({ all: true }).catch(e => log('warn', 'sitehealth', 'boot probe: ' + e.message)), 90000);
   }
   timer = setInterval(() => probeAll().catch(function(){}), PROBE_INTERVAL_MS);
   if (timer.unref) timer.unref();

@@ -1,3 +1,36 @@
+## v92.9.41 — "THE BROWSER MOVES OUT: ALL CHROME LIVES ON INTELLIGENT-SCRAPER NOW"
+### WHY: boss: "can you just shift all the downloads to intelligent scraper". The
+### v92.9.40 fix stopped the deploy-time Chrome *downloads*; this removes the last
+### ~350MB of browser weight from the bot entirely. Chrome lives on the scraper
+### (v4.9.0), which owns every URL-rendering job anyway.
+
+1. DEPS: @sparticuz/chromium, puppeteer-core, puppeteer-extra,
+   puppeteer-extra-plugin-stealth REMOVED — the bot ships zero browser.
+   node_modules drops ~130MB more on top of v92.9.40.
+2. core/stealth-fetch.js — REWRITTEN as a thin HTTP client: renders ride
+   SCRAPER_URL/stealth-fetch (same export shape, callers untouched). No
+   /tmp extraction can ever happen on this box again.
+3. POST /stealth-fetch — now a thin proxy to the scraper (keeps the old
+   contract for stale STEALTH_FETCH_URL configs). The v92.9.40
+   connection gate is GONE: there is no local browser left to protect.
+4. site-health boot probe UN-GATED — the QR-window wait existed only to
+   protect the local Chrome; the sweep is safe at boot now and verdicts
+   populate BEFORE the QR is scanned (fixes "0/243 alive" reading empty
+   in the QR window).
+5. SCRAPER KEEP-ALIVE RETIRED — the 5-min /health ping kept the scraper
+   awake 24/7: bot + scraper = ~1460h against the shared 750 instance-
+   hour pool (one service dies mid-month, every month). The scraper
+   sleeps now; Render wakes it on demand (~50s cold start — every bot
+   client timeout already allows for it). On-demand /cleanup after
+   media sends KEPT (fires only after real activity).
+6. Aptfile: Chromium system libs removed (nothing links them here);
+   ffmpeg stays for the local blender/mp4 render. render.yaml:
+   PUPPETEER_CACHE_DIR removed, SKIP_DOWNLOAD guards kept.
+7. NOTE: platform posting (YouTube/FB/Twitter/TikTok) + headful login
+   launch a local browser — they now fail with a CLEAR "browser stack
+   moved to intelligent-scraper" error instead of hunting Chrome.
+   Posting automation needs its own migration or a system Chrome.
+
 ## v92.9.37 — "THE DEAFNESS X-RAY: NOTHING INBOUND CAN BE INVISIBLE ANYMORE"
 ### WHY: boss: "still not even working, not receiving any messages, look thru out any
 ### possibilities, it's not displaying received messages in the live logs even messages

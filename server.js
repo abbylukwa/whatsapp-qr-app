@@ -5095,7 +5095,9 @@ function startTaskScheduler(){
   loadSchedulerCfg();
   setInterval(function(){ tickTasks(); tickSchedules(); }, 30 * 1000).unref?.();
   pushLog('info','tasks','Task scheduler started (30s tick, human-paced sends) — recurring post schedules + active window live in ' + SCHEDULES_FILE);
-  startScraperKeepAlive();
+  /* v92.9.41: startScraperKeepAlive() RETIRED — the 5-min health ping
+   * burned a second always-on instance against the shared 750h pool.
+   * The scraper sleeps now; Render wakes it on demand. */
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -5208,26 +5210,17 @@ function tickSchedules(){
   if (dirty) saveSchedulerCfg();
 }
 
-/* ═══ v71.1 BOOT → SCRAPER: health ping keeps it awake + verified ═══ */
-let scraperUp = null;
-function startScraperKeepAlive(){
-  const ping = async function(){
-    const t0 = Date.now();
-    try {
-      const r = await axios.get(SCRAPER_URL + '/health', { timeout: 8000, validateStatus: () => true });
-      const up = r.status >= 200 && r.status < 300;
-      if (scraperUp !== up){
-        pushLog(up ? 'info' : 'warn','scraper', up ? 'scraper UP (' + (Date.now()-t0) + 'ms) — search pipeline ready' : 'scraper health HTTP ' + r.status);
-        scraperUp = up;
-      }
-    } catch(e){
-      if (scraperUp !== false){ scraperUp = false; pushLog('warn','scraper','scraper unreachable: ' + e.message); }
-    }
-  };
-  ping();
-  setInterval(ping, 5 * 60 * 1000).unref?.();
-  pushLog('info','scraper','keep-alive started (health ping every 5 min → ' + SCRAPER_URL + ')');
-}
+/* ═══ v92.9.41: SCRAPER KEEP-ALIVE RETIRED ═══
+ * The 5-min health ping kept the scraper awake 24/7 — bot (≈730h) +
+ * scraper (≈730h) ≈ 1460h against Render's shared 750 instance-hour
+ * pool, so one of the two services died mid-month EVERY month. With
+ * Chrome + the sweep living on the scraper now, the scraper can sleep
+ * like any free web service: Render wakes it on the next request
+ * (~50s cold start — every bot client timeout already allows for
+ * that), and the site-health sweep (6h) exercises it regardless.
+ * KEEPING the on-demand temp cleanup after media sends — it fires
+ * only after real activity, which is exactly when the scraper is
+ * already awake. */
 
 /* ═══ v71.1 SCRAPER TEMP CLEANUP — free disk right after media sends ═══ */
 let cleanupTimer = null;
@@ -10740,37 +10733,32 @@ app.get('/api/site-health', function(req, res){
   });
 });
 
-/* ═══ v92.9.1: STEALTH-FETCH ENDPOINT — the scraper's browser layer ═══
- * intelligent-scraper runs axios + cycletls only (no browser), so sites
- * with JS challenges (yona-yethuu.co.za "One moment, please…") hand it
- * a challenge shell and every search reads as "404". The bot already
- * ships the stealth Chrome stack (core/anti-detection.js) — expose it
- * as a fetch service. The scraper reaches it when its own ladder is
- * blocked (scraper env: STEALTH_FETCH_URL + optional STEALTH_FETCH_TOKEN
- * ↔ STEALTH_TOKEN here). Same trust model as /admin routes: URL stays
- * private; token optional but recommended. */
-const stealthFetchMod = require('./core/stealth-fetch');
+/* ═══ v92.9.41: STEALTH-FETCH ENDPOINT — thin proxy to the scraper ═══
+ * The Chrome stack (anti-detection + sparticuz + puppeteer) MOVED to
+ * intelligent-scraper (v4.9.0) — shipping it here was the free-tier
+ * disk breach. This endpoint keeps the OLD wire contract so any stale
+ * STEALTH_FETCH_URL still pointing at the bot keeps working: it just
+ * forwards to the scraper. Nothing extracts to /tmp on this box.
+ * The v92.9.40 connection gate is GONE — there is no local browser to
+ * protect, so the scraper's sweep can ride this at any time (it lands
+ * on the scraper's own Chrome, its own RAM budget).
+ * Same trust model as before: private URL, token optional (STEALTH_TOKEN
+ * here ↔ STEALTH_FETCH_TOKEN on the scraper). */
 app.post('/stealth-fetch', express.json({ limit: '2mb' }), async function(req, res){
   const url = String((req.body || {}).url || '').trim();
   if (!/^https?:\/\//i.test(url)) return res.status(400).json({ ok: false, error: 'body must be {"url":"https://…"}' });
   const tok = process.env.STEALTH_TOKEN;
   if (tok && (req.get('x-bb-token') || '') !== tok) return res.status(403).json({ ok: false, error: 'bad token' });
-  /* v92.9.40: NO CHROME BEFORE WHATSAPP IS CONNECTED — @sparticuz/chromium
-   * extracts ~400MB into /tmp at first launch. A boot-time stealth call
-   * (scraper sweeps arriving during the QR window) used to spike the disk
-   * seconds after deploy and breach the free-tier ceiling before any user
-   * activity. 503 + Retry-After so the scraper's hardened ladder treats it
-   * as transient and retries later instead of poisoning site verdicts. */
-  if (connectionStatus !== 'connected') {
-    res.set('Retry-After', '60');
-    return res.status(503).json({ ok: false, error: 'bot not connected yet — stealth browser is gated until WhatsApp connects', retryable: true });
-  }
   try {
-    const html = await stealthFetchMod.stealthFetchHtml(url, { timeoutMs: 60000 });
-    res.json({ ok: true, bytes: html.length, html: html });
+    const r = await axios.post(SCRAPER_URL + '/stealth-fetch', { url }, {
+      timeout: 120000, validateStatus: () => true, maxContentLength: 32 * 1024 * 1024,
+      ...(process.env.STEALTH_TOKEN ? { headers: { 'x-bb-token': process.env.STEALTH_TOKEN } } : {})
+    });
+    return res.status(r.status).json(r.data);
   } catch (e) {
-    console.error('[stealth-fetch] ' + url.slice(0, 100) + ': ' + e.message);
-    res.status(502).json({ ok: false, error: e.message });
+    console.error('[stealth-fetch proxy] ' + url.slice(0, 100) + ': ' + e.message);
+    res.set('Retry-After', '60');
+    return res.status(502).json({ ok: false, error: 'scraper unreachable: ' + e.message, retryable: true });
   }
 });
 

@@ -267,7 +267,12 @@ async function launchStealthBrowser(options = {}) {
   }
 
   if (!puppeteer) {
-    throw new Error('Chrome/Chromium not available: neither puppeteer, puppeteer-core, nor @sparticuz/chromium could be loaded. Install: npm install puppeteer-core @sparticuz/chromium');
+    /* v92.9.41: the browser stack MOVED to intelligent-scraper — this
+     * service no longer ships Chrome at all (free-tier disk breach).
+     * Reaching this line means a code path tried to open a local
+     * browser (platform posting / headful login); those features are
+     * retired on this box unless a system Chrome appears. */
+    throw new Error('Chrome/Chromium not available: the browser stack moved to intelligent-scraper (v92.9.41) — this service ships zero browser. Stealth fetching runs via SCRAPER_URL/stealth-fetch.');
   }
 
   let browser;

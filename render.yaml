@@ -9,6 +9,12 @@ services:
     envVars:
       - key: PUPPETEER_CACHE_DIR
         value: /opt/render/project/src/.cache/puppeteer
+      # v92.9.40: if puppeteer ever arrives as a transitive dep, its own
+      # postinstall must NOT download a second Chrome (~400MB disk)
+      - key: PUPPETEER_SKIP_DOWNLOAD
+        value: "1"
+      - key: PUPPETEER_SKIP_CHROMIUM_DOWNLOAD
+        value: "1"
       - key: NODE_OPTIONS
         value: --max-old-space-size=320 --expose-gc
       # v84.1: pin the runtime so p-limit/ESM semantics never drift

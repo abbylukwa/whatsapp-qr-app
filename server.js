@@ -9906,7 +9906,7 @@ applyNsfwActivation();
 /* v88 SITE HEALTH — self-healing registry: dead sites get probed out of
  * every media chain, healthy ones ride first (see site-health.js) */
 const siteHealth = require('./site-health');
-siteHealth.init(pushLog);
+siteHealth.init(pushLog, { isReady: function(){ return connectionStatus === 'connected'; } });   /* v92.9.40: first probe waits for WhatsApp — probing earlier fires scraper fetches into the stealth gate (503) and poisons fresh verdicts */
 /* v92.9.12 SITE PICKER — "nsfw.play returns a list of websites in the
  * users language and user selects number and sends the number, so first
  * test the sites before listing them. This happens to both gif pics n
@@ -10755,6 +10755,16 @@ app.post('/stealth-fetch', express.json({ limit: '2mb' }), async function(req, r
   if (!/^https?:\/\//i.test(url)) return res.status(400).json({ ok: false, error: 'body must be {"url":"https://…"}' });
   const tok = process.env.STEALTH_TOKEN;
   if (tok && (req.get('x-bb-token') || '') !== tok) return res.status(403).json({ ok: false, error: 'bad token' });
+  /* v92.9.40: NO CHROME BEFORE WHATSAPP IS CONNECTED — @sparticuz/chromium
+   * extracts ~400MB into /tmp at first launch. A boot-time stealth call
+   * (scraper sweeps arriving during the QR window) used to spike the disk
+   * seconds after deploy and breach the free-tier ceiling before any user
+   * activity. 503 + Retry-After so the scraper's hardened ladder treats it
+   * as transient and retries later instead of poisoning site verdicts. */
+  if (connectionStatus !== 'connected') {
+    res.set('Retry-After', '60');
+    return res.status(503).json({ ok: false, error: 'bot not connected yet — stealth browser is gated until WhatsApp connects', retryable: true });
+  }
   try {
     const html = await stealthFetchMod.stealthFetchHtml(url, { timeoutMs: 60000 });
     res.json({ ok: true, bytes: html.length, html: html });

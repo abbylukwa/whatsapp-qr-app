@@ -1,6 +1,9 @@
 # Aptfile — packages needed by Chromium on Render
 # These are system libraries that Chromium needs to run
-chromium-browser
+# v92.9.40: chromium-browser binary REMOVED — @sparticuz/chromium ships its
+# own binary (extracted to /tmp at first launch). The apt copy was a second
+# ~400MB browser the free-tier disk never needed. Libraries stay: the
+# sparticuz binary still links against them.
 libx11-xcb1
 libxcomposite1
 libxcursor1

@@ -5,7 +5,6 @@
   "main": "server.js",
   "scripts": {
     "start": "node --expose-gc --max-old-space-size=320 server.js",
-    "postinstall": "node -e \"try{require('@sparticuz/chromium')}catch(e){console.log('@sparticuz/chromium not available, trying puppeteer bundled...');try{require('child_process').execSync('npx puppeteer browsers install chrome 2>/dev/null',{stdio:'inherit'})}catch(e2){console.log('Chrome install skipped - will use @sparticuz/chromium or system Chrome at runtime')}}\"",
     "test": "node test-all.js",
     "test-all": "node test-all.js",
     "test-new": "node test-new-modules.js",
@@ -18,7 +17,6 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "@puppeteer/browsers": "^2.0.0",
     "@sparticuz/chromium": "^133.0.0",
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "axios": "^1.7.0",
@@ -30,7 +28,6 @@
     "node-cache": "^5.1.2",
     "pdf-parse": "^1.1.1",
     "pino": "^9.5.0",
-    "puppeteer": "^22.0.0",
     "puppeteer-core": "^22.0.0",
     "puppeteer-extra": "^3.3.4",
     "puppeteer-extra-plugin-stealth": "^2.11.2",

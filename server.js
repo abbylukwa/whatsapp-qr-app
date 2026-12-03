@@ -2018,6 +2018,33 @@ function pumpDlSlots(){
     Promise.resolve().then(w.fn).then(w.resolve, w.reject).finally(() => { dlActive--; pumpDlSlots(); });
   }
 }
+/* ═══ v92.9.42 THE DOWNLOAD MOVES TO THE SCRAPER ═══
+ * The boss: "all the downloads to be done in the intelligent scraper …
+ * it's sending the web logos and it's really broken." From now on the
+ * bot does NOT fetch media bytes itself. It hands the URL to the
+ * scraper's /deliver-media; the scraper downloads, BYTE-VERIFIES the
+ * file (magic bytes + real dimensions + minimum weight — the logo
+ * class of junk dies THERE, before it ever costs the bot a byte) and
+ * PUSHES the finished file back to POST /internal/media, which resolves
+ * the request id below. Whatever the old bot-side ladder catches after
+ * this is fallback only. */
+const pendingScraperMedia = new Map();          /* requestId -> resolve({buffer,mime,...}) */
+async function deliverMediaViaScraper(url, kind, opts = {}){
+  if ((process.env.SCRAPER_DELIVERY || '') === '0') return null;
+  const rid = 'dm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const timeoutMs = opts.timeoutMs || 90000;
+  const p = new Promise(resolve => {
+    pendingScraperMedia.set(rid, resolve);
+    setTimeout(() => { if (pendingScraperMedia.has(rid)){ pendingScraperMedia.delete(rid); resolve(null); } }, timeoutMs);
+  });
+  try {
+    axios.post(SCRAPER_URL + '/deliver-media',
+      { url, kind, requestId: rid, query: String(opts.query || '') },
+      { timeout: timeoutMs + 20000, validateStatus: () => true, maxContentLength: 2 * 1024 * 1024 }).catch(() => {});
+  } catch (_e) { /* push may still arrive — the await below owns the verdict */ }
+  return p;                                     /* {buffer,mime,width,height,bytes} | null */
+}
+
 async function downloadAndCheck(url, maxBytes = MEDIA_MAX_BYTES, expectType = 'image'){
   /* v92.9.10: no NEW downloads while the memory guard is closed — the ones
    * already running still finish; fresh media waits for the gate to reopen. */
@@ -2027,6 +2054,22 @@ async function downloadAndCheck(url, maxBytes = MEDIA_MAX_BYTES, expectType = 'i
   return withDlSlot(() => downloadAndCheckInner(url, maxBytes, expectType));
 }
 async function downloadAndCheckInner(url, maxBytes, expectType){
+  /* v92.9.42 SCRAPER-FIRST DELIVERY: the scraper downloads + byte-verifies
+   * and PUSHES the file here. One verified buffer and the bot's own fetch
+   * ladder never runs — zero logo risk, zero bot bandwidth. */
+  try {
+    const dvKind = expectType === 'gif' ? 'gif' : (expectType || 'image');
+    const dv = await deliverMediaViaScraper(url, dvKind);
+    if (dv && dv.buffer && dv.bytes <= maxBytes){
+      bandwidthMeter.recordDown(dv.bytes);
+      try { monitor.recordDownload(expectType || 'media', dv.bytes, (new URL(url).hostname || ''), true); } catch (e) {}
+      const mime = expectType === 'gif' ? 'video/mp4'
+        : (dv.mime || 'image/jpeg');
+      pushLog('info', 'media', 'scraper-delivered ' + expectType + ' ' + (dv.bytes/1024).toFixed(0) + 'KB' +
+        (dv.width ? ' ' + dv.width + 'x' + dv.height : '') + ' ← ' + hostOf(url));
+      return { buffer: dv.buffer, mimetype: mime, sizeBytes: dv.bytes };
+    }
+  } catch (_dvErr) { /* fall through to the legacy bot-side ladder */ }
   async function grab(u){
     const resp = await axios.get(u, {
       responseType: 'arraybuffer', timeout: 60000,
@@ -4584,13 +4627,14 @@ async function deploySelfTest(){
   if (!focusLock.isGroupLinkVerified()) pushLog('warn','selftest','group 2FA not confirmed yet — proceeding on the persisted JID (link check continues in background)');
 
   deploySelfTestDone = true;
-  /* ── Step 1: ALL ACTIVE LINKS into the group (one message) ──
+  /* ── Step 1: fetch the slot roster + KICK OFF the 5-query verification ──
    * v92.9.30 REBUILD (the boss: the old list was "poorly constructed") —
-   * it dumped three comma-walls (every site on ONE line per type) and
-   * truncated mid-name at 3000 chars. The new roster is a NUMBERED list
-   * GROUPED BY WHAT EACH SITE IS ACTIVE FOR — videos, images, gifs,
-   * music — one site per line, counts in each header, a per-section cap
-   * so even 100 sites stay readable, and the phrases that use each group. */
+   * numbered, grouped by type, per-section caps. v92.9.42 upgrade (the
+   * boss: "i want all links verified if they are working with 5 different
+   * queries each to be sure"): the roster MESSAGE now waits for the
+   * scraper's verification job — every enabled slot searched with 5
+   * generic queries; image slots must even pass the byte gate. Only
+   * slots that scored ≥3/5 make the group message. */
   const slotsByType = { image: [], gif: [], video: [], music: [] };
   let totalSites = 0;
   try {
@@ -4600,25 +4644,17 @@ async function deploySelfTest(){
     }
   } catch (e) { pushLog('warn','selftest','active-links fetch failed: ' + e.message); }
   totalSites = slotsByType.image.length + slotsByType.gif.length + slotsByType.video.length + slotsByType.music.length;
-  const SECTION_CAP  = 40;                       /* per-type lines — the whole roster stays readable */
-  const SECTION_ICON = { video: '▶', image: '🖼', gif: '🎞', music: '♪' };
-  const SECTION_NAME = { video: 'VIDEOS', image: 'IMAGES', gif: 'GIFS', music: 'MUSIC' };
-  const sectionBlock = (t) => {
-    const arr = slotsByType[t] || [];
-    if (!arr.length) return SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ': none active';
-    const head = SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ' — ' + arr.length + ' active' + (arr.length > SECTION_CAP ? ' (showing first ' + SECTION_CAP + ')' : '');
-    const lines = arr.slice(0, SECTION_CAP).map((s, i) => '  ' + (i + 1) + '. ' + selftestSlotLabel(s));
-    return head + '\n' + lines.join('\n');
-  };
-  const linksText = '✅ DEPLOY CHECK — ' + totalSites + ' active sites\n' +
-    '─────────────────\n' +
-    ['video', 'image', 'gif', 'music'].map(sectionBlock).join('\n─────────────────\n') + '\n' +
-    '─────────────────\n' +
-    'Try: "send 5 pics of…" · "video of…" · "gif of…" — bare "next" pulls the next batch.';
+  const VERIFY5 = (process.env.VERIFY_QUERIES || 'amateur,hot,new,african,big').split(',').map(s => s.trim()).filter(Boolean).slice(0, 5);
+  let verifyReqOk = false;
   try {
-    await sendBuffer(focusJid, { text: linksText.slice(0, 4000) }, 2, 'slow', 'group', true, { adminTrigger: true });
-    pushLog('success','selftest','active-links list sent to the verified focus group (' + totalSites + ' sites)');
-  } catch (e) { pushLog('warn','selftest','links list send refused: ' + e.message); }
+    const vr = await axios.post(SCRAPER_URL + '/verify-links', { queries: VERIFY5 }, { timeout: 30000, validateStatus: () => true });
+    verifyReqOk = vr.status === 200 && vr.data && vr.data.ok;
+    pushLog('info','selftest', verifyReqOk
+      ? 'link verification running on scraper: ' + (vr.data.slots || '?') + ' slots × ' + (vr.data.queries || '?') + ' queries (job ' + (vr.data.jobId || '') + ')'
+      : 'verify-links answered ' + vr.status + ' — roster falls back to unverified');
+  } catch (e) { pushLog('warn','selftest','verify-links unreachable: ' + e.message); }
+  let verify = null;                             /* the pushed verification report */
+  const VERIFY_WAIT_MS = 18 * 60 * 1000;         /* scraper probes 78 slots × 5 — budget-capped at 13min */
 
   /* ── Step 2: 10s later — 5 images, DIFFERENT sites, 5s apart ── */
   await sleepMs(10000);
@@ -4653,13 +4689,81 @@ async function deploySelfTest(){
     if (i < picks.length - 1) await sleepMs(5000);
   }
 
-  /* ── Step 3: report to the ADMIN ONLY ── */
+  /* ── Step 3: THE VERIFIED ROSTER — every line proved by 5 searches ──
+   * The bot awaits the scraper's push (POST /internal/verify-result);
+   * on timeout or an old scraper without the endpoint, the unverified
+   * roster still goes out so the group is never left blind. */
+  const SECTION_CAP  = 40;                       /* per-type lines — the whole roster stays readable */
+  const SECTION_ICON = { video: '▶', image: '🖼', gif: '🎞', music: '♪' };
+  const SECTION_NAME = { video: 'VIDEOS', image: 'IMAGES', gif: 'GIFS', music: 'MUSIC' };
+  let linksText = null;
+  let verifiedCount = 0, failedCount = 0, verifyMs = 0;
+  if (verifyReqOk){
+    try {
+      verify = await new Promise((resolve, reject) => {
+        verifyResultWaiter = { resolve, reject };
+        setTimeout(() => { if (verifyResultWaiter){ verifyResultWaiter = null; reject(new Error('timeout ' + Math.round(VERIFY_WAIT_MS / 60000) + 'min')); } }, VERIFY_WAIT_MS);
+      });
+      verifyMs = verify.ms || 0;
+      const VERIFY_MIN = 3;                      /* ≥3 of 5 searches answered = working */
+      const byType = { video: [], image: [], gif: [], music: [] };
+      for (const r of verify.results || []){
+        if (!r || !r.url) continue;
+        /* v92.9.42b: MUSIC gets a fairer bar — generic queries ('amateur',
+         * 'hot'…) prove nothing about song-search sites (their real queries
+         * are song names, and many blogs stream via players, not raw .mp3).
+         * One honest page-with-media answer keeps a music slot listed;
+         * image/gif/video slots need 3 — that is where the logo junk lives. */
+        const min = r.type === 'music' ? 1 : VERIFY_MIN;
+        if ((r.score || 0) >= min && byType[r.type]) byType[r.type].push(r); else failedCount++;
+      }
+      verifiedCount = byType.video.length + byType.image.length + byType.gif.length + byType.music.length;
+      const vSection = (t) => {
+        const arr = byType[t] || [];
+        if (!arr.length) return SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ': none verified';
+        const head = SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ' — ' + arr.length + ' verified';
+        const lines = arr.slice(0, SECTION_CAP).map((s, i) => '  ' + (i + 1) + '. ' + selftestSlotLabel(s) + ' — ' + s.score + '/5 ✓');
+        return head + '\n' + lines.join('\n');
+      };
+      linksText = '✅ DEPLOY CHECK — ' + verifiedCount + ' of ' + (verifiedCount + failedCount) + ' sites verified working (' + VERIFY5.length + ' searches each' + (verifyMs ? ', ' + Math.round(verifyMs / 1000) + 's' : '') + ')\n' +
+        '─────────────────\n' +
+        ['video', 'image', 'gif', 'music'].map(vSection).join('\n─────────────────\n') + '\n' +
+        '─────────────────\n' +
+        (failedCount ? '🚫 ' + failedCount + ' sites failed the ' + VERIFY5.length + '-search check — hidden from this list\n' : '') +
+        'Try: "send 5 pics of…" · "video of…" · "gif of…" — bare "next" pulls the next batch.';
+    } catch (e) {
+      pushLog('warn','selftest','verification wait ' + e.message + ' — roster falls back to unverified');
+    }
+  }
+  if (!linksText){
+    /* fallback: the v92.9.30 unverified roster (scraper old / verify timed out) */
+    const sectionBlock = (t) => {
+      const arr = slotsByType[t] || [];
+      if (!arr.length) return SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ': none active';
+      const head = SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ' — ' + arr.length + ' active' + (arr.length > SECTION_CAP ? ' (showing first ' + SECTION_CAP + ')' : '');
+      const lines = arr.slice(0, SECTION_CAP).map((s, i) => '  ' + (i + 1) + '. ' + selftestSlotLabel(s));
+      return head + '\n' + lines.join('\n');
+    };
+    linksText = '✅ DEPLOY CHECK — ' + totalSites + ' active sites (unverified — verification unavailable)\n' +
+      '─────────────────\n' +
+      ['video', 'image', 'gif', 'music'].map(sectionBlock).join('\n─────────────────\n') + '\n' +
+      '─────────────────\n' +
+      'Try: "send 5 pics of…" · "video of…" · "gif of…" — bare "next" pulls the next batch.';
+  }
+  try {
+    await sendBuffer(focusJid, { text: linksText.slice(0, 4000) }, 2, 'slow', 'group', true, { adminTrigger: true });
+    pushLog('success','selftest','active-links list sent to the verified focus group (' +
+      (verifiedCount ? verifiedCount + ' verified, ' + failedCount + ' hidden — ' + VERIFY5.length + ' queries each, ' + Math.round((verifyMs || 0) / 1000) + 's' : 'unverified fallback') + ')');
+  } catch (e) { pushLog('warn','selftest','links list send refused: ' + e.message); }
+
+  /* ── Step 4: report to the ADMIN ONLY ── */
   const passed = results.filter(r => r.ok);
   const failed = results.filter(r => !r.ok);
   const report = '🧪 Deploy self-test done.\n' +
     'Group: ' + (focusLock.isGroupLinkVerified() ? '2FA ✓ (link+JID)' : 'JID-persisted (2FA pending)') + '\n' +
     'Admin 2FA: ✓ (number+phone-JID)\n' +
-    'Active sites: ' + totalSites + ' · Images delivered: ' + passed.length + '/' + results.length + '\n' +
+    'Active sites: ' + totalSites + ' · Images delivered: ' + passed.length + '/' + results.length +
+    (verifiedCount ? '\nLink verification: ' + verifiedCount + ' verified / ' + failedCount + ' failed (' + VERIFY5.length + ' queries each, ' + Math.round(verifyMs / 1000) + 's)' : '\nLink verification: unavailable — roster sent unverified') + '\n' +
     (passed.length ? '✓ ' + passed.map(r => r.label).join(', ') + '\n' : '') +
     (failed.length ? '✗ no delivery: ' + failed.map(r => r.label).join(', ') : '');
   try {
@@ -10744,6 +10848,71 @@ app.get('/api/site-health', function(req, res){
  * on the scraper's own Chrome, its own RAM budget).
  * Same trust model as before: private URL, token optional (STEALTH_TOKEN
  * here ↔ STEALTH_FETCH_TOKEN on the scraper). */
+/* ═══ v92.9.42 INTERNAL PUSH CHANNEL — the scraper sends the FILES ═══
+ * The boss's architecture, finished: the scraper owns search + DOWNLOAD
+ * + byte verification and pushes finished media here; the bot only sends
+ * to WhatsApp. Two receivers:
+ *   POST /internal/media          — raw bytes + x-bb-* headers
+ *   POST /internal/verify-result  — the 5-query slot verification report
+ * Auth: INTERNAL_TOKEN (fallback SCRAPER_TOKEN) via x-bb-token; unset env
+ * keeps the channel open exactly like the scraper's own data endpoints. */
+function internalTokenOk(req){
+  const tok = process.env.INTERNAL_TOKEN || process.env.SCRAPER_TOKEN;
+  if (!tok) return true;
+  return (req.get('x-bb-token') || '') === tok;
+}
+function internalContentByKind(buf, kind, mime, caption){
+  if (kind === 'gif')      return { video: buf, gifPlayback: true, mimetype: 'video/mp4', caption };
+  if (kind === 'video')    return { video: buf, mimetype: mime && mime.startsWith('video/') ? mime : 'video/mp4', caption };
+  if (kind === 'music' || kind === 'audio') return { audio: buf, mimetype: mime && mime.startsWith('audio/') ? mime : 'audio/mpeg', caption };
+  return { image: buf, mimetype: mime && mime.startsWith('image/') ? mime : 'image/jpeg', caption };
+}
+app.post('/internal/media', express.raw({ type: '*/*', limit: '64mb' }), function(req, res){
+  if (!internalTokenOk(req)) return res.status(403).json({ ok: false, error: 'bad token' });
+  const buf = Buffer.from(req.body || Buffer.alloc(0));
+  if (!buf.length) return res.status(400).json({ ok: false, error: 'empty body' });
+  const kind = String(req.get('x-bb-kind') || 'image').toLowerCase();
+  const mime = String(req.get('x-bb-mime') || req.get('content-type') || '').split(';')[0];
+  const rid  = String(req.get('x-bb-request-id') || '');
+  const jid  = String(req.get('x-bb-jid') || '');
+  const cap  = String(req.get('x-bb-caption') || '');
+  const src  = String(req.get('x-bb-source') || '');
+  bandwidthMeter.recordDown(buf.length);        /* honesty: bytes still enter THIS box */
+  /* 1. request-scoped: a sendMediaUrl/downloadAndCheck caller is waiting */
+  if (rid && pendingScraperMedia.has(rid)){
+    const resolve = pendingScraperMedia.get(rid);
+    pendingScraperMedia.delete(rid);
+    resolve({ buffer: buf, mime, bytes: buf.length, source: src });
+    return res.json({ ok: true, mode: 'awaited', bytes: buf.length });
+  }
+  /* 2. destination-tagged: straight into the send lanes */
+  if (jid && connectionStatus === 'connected'){
+    const lane = kind === 'image' ? 'fast' : 'slow';
+    sendBuffer(jid, internalContentByKind(buf, kind, mime, cap), 2, lane,
+      jid.endsWith('@g.us') ? 'group' : 'dmreply', false,
+      { nsfw: req.get('x-bb-nsfw') === '1' }).catch(() => {});
+    return res.json({ ok: true, mode: 'sent', bytes: buf.length });
+  }
+  /* 3. no destination: land in the media cache (panel-openable, 24h) */
+  try {
+    const ext = /png/.test(mime) ? '.png' : /webp/.test(mime) ? '.webp' : /gif/.test(mime) ? '.gif'
+      : /mp4|video/.test(mime) ? '.mp4' : /audio|mpeg/.test(mime) ? '.mp3' : '.jpg';
+    const name = 'internal-' + Date.now() + (kind === 'gif' ? '.mp4' : ext);
+    fs.writeFileSync(path.join(MEDIA_DIR, name), buf);
+    pushLog('info', 'media', 'internal push cached (' + kind + ' ' + (buf.length/1024).toFixed(0) + 'KB, no destination jid): ' + name);
+    return res.status(201).json({ ok: true, mode: 'cached', name, bytes: buf.length });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+let verifyResultWaiter = null;                  /* deploy selftest awaits this */
+app.post('/internal/verify-result', express.json({ limit: '32mb' }), function(req, res){
+  if (!internalTokenOk(req)) return res.status(403).json({ ok: false, error: 'bad token' });
+  const r = req.body || {};
+  if (!Array.isArray(r.results)) return res.status(400).json({ ok: false, error: 'results[] required' });
+  if (verifyResultWaiter){ const w = verifyResultWaiter; verifyResultWaiter = null; w.resolve(r); }
+  return res.json({ ok: true, received: r.results.length });
+});
 app.post('/stealth-fetch', express.json({ limit: '2mb' }), async function(req, res){
   const url = String((req.body || {}).url || '').trim();
   if (!/^https?:\/\//i.test(url)) return res.status(400).json({ ok: false, error: 'body must be {"url":"https://…"}' });

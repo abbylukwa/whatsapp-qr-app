@@ -1,3 +1,57 @@
+## v92.9.43 — "EXIT-134 KILLED: THE BOT DIES BY ITS OWN HAND, CLEANLY, BEFORE V8 CAN ABORT"
+### WHY: Render emailed "error 134" (process SIGABRT). 134 = V8's own death:
+### "FATAL ERROR: Reached heap limit Allocation failed — JavaScript heap out of
+### memory". The old memGuard watched RSS tiers at 400/445/465MB on a 15s tick —
+### but with --max-old-space-size=320 V8 aborts the instant the JS HEAP hits 320MB,
+### while RSS is still ~350-420MB. The watchdog was guarding the wrong number, and
+### its QR-pairing / boot-young exemptions kept it silent exactly when v92.9.42's
+### scraper pushes + verify wait were in flight. Proof harness (scripts/):
+### hog-134.js reproduces exit 134; memguard-proof.js proves the guard now exits 75
+### first in BOTH regimes (slow bleed → 2 strikes; 20MB/s spike → fast-panic).
+
+1. TIER-0 HEAP GUARD: memGuardTick now watches heapUsed every 5s (was RSS 15s).
+   heap ≥ 250MB (78% of the 320 flag) for 2 strikes, OR ≥ 290MB on the FIRST
+   strike (fast-panic — a spike that fast would outrun the 2-tick wait), =
+   gracefulRecycle(heapMB,'heap') — exit 75 CLEANLY (session intact, Render
+   restarts ~60s) instead of a V8 SIGABRT mid-request. Acts even while pairing:
+   a SIGABRT during QR pairing loses the QR anyway; a clean exit keeps the session.
+   Env: HEAP_RECYCLE_MB (250), MEM_TICK_MS (5000), MEM_BOOT_GRACE_MS (60000),
+   MEMORY_RECYCLE=0 disables all tiers.
+2. RESPONSE CAPS (the heap balloon paths): scraperSearch 8MB / scraperGif 8MB /
+   scrapperFetch 8MB maxContentLength (were UNBOUNDED — one rogue scraper
+   response could balloon the heap); /internal/verify-result express.json
+   32mb → 2mb (the verdict report is ~120KB); /internal/media express.raw
+   64mb → 48mb (the scraper's byte gate caps video at 45MB — 48 covers every
+   legal push; Buffer double-copy removed).
+3. KEEP THE SCRAPER WARM: the 10-min keepalive tick now ALSO GETs
+   {SCRAPER_URL}/ping through Render's public edge — the scraper's free
+   instance never spins down while the bot lives. This kills the cold-start
+   502s that answered the Site Browser panel ("Unexpected end of JSON
+   input") and the 23:04 "scraper probe unavailable (502)".
+4. AI pool verified (boss ask): askAI round-robins the cursor across
+   healthyAiProviders(), fails over with cooldown + 5-min auto-retry —
+   tasks split N ways automatically; panel Test-AI-Pool = both backends OK.
+
+## v92.9.42 — "THE BOT STOPS DOWNLOADING: SCRAPER-FIRST DELIVERY"
+### WHY: boss: "all the downloads to be done in the intelligent scraper, files
+### sent to the web app" + "it is sending the web logos and it is really broken".
+
+1. downloadAndCheckInner (every image/gif lane) hands the URL to the
+   scraper's POST /deliver-media; the scraper downloads + BYTE-VERIFIES
+   (magic bytes + dimensions + weight — logos die THERE) and PUSHES the
+   finished file to POST /internal/media (express.raw, x-bb-token ↔
+   INTERNAL_TOKEN|SCRAPER_TOKEN): request-scoped pendingScraperMedia map
+   resolves the waiting send; jid-tagged pushes go straight to the lanes;
+   destination-less pushes land in the 24h media cache. Legacy bot-side
+   ladder kept as fallback only (SCRAPER_DELIVERY=0 disables the seam).
+2. POST /internal/verify-result receives the 5-query slot verification.
+3. DEPLOY-CHECK ROSTER NOW VERIFIED: selftest kicks off /verify-links
+   (VERIFY_QUERIES default amateur,hot,new,african,big), the group message
+   waits (18min cap) and lists ONLY slots ≥3/5 (music ≥1 — generic queries
+   cannot judge song sites); failures hidden with a count; unverified
+   fallback preserved if the scraper is old or slow; admin report carries
+   the verification summary.
+
 ## v92.9.41 — "THE BROWSER MOVES OUT: ALL CHROME LIVES ON INTELLIGENT-SCRAPER NOW"
 ### WHY: boss: "can you just shift all the downloads to intelligent scraper". The
 ### v92.9.40 fix stopped the deploy-time Chrome *downloads*; this removes the last

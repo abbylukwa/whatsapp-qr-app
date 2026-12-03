@@ -3701,7 +3701,8 @@ async function scrapperFetch(pathname, body, timeoutMs = 30000){
   const url = `${SCRAPER_URL}${pathname}`;
   const headers = { 'Content-Type':'application/json' };
   if (SCRAPER_TOKEN) headers['Authorization'] = `Bearer ${SCRAPER_TOKEN}`;
-  const r = await axios.post(url, body || {}, { headers, timeout: timeoutMs });
+  const r = await axios.post(url, body || {}, { headers, timeout: timeoutMs,
+    maxContentLength: 8 * 1024 * 1024, maxBodyLength: 2 * 1024 * 1024 });   /* v92.9.43: capped — exit-134 defense */
   return r.data;
 }
 
@@ -3791,7 +3792,9 @@ async function scraperSearch(query, nsfw=false, prefer=null, boostCat=null){
     const body = { query, site: userPin || site, nsfw: !!nsfw };
     const myLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV, siteHealth.healthyLinks('images', !!nsfw, null, boostCat)))];
     if (myLinks.length) body.myLinks = myLinks;
-    const r = await axios.post(`${SCRAPER_URL}/search`, body, { timeout: 150000 });   /* v92.9.9: 45s always lost to the scraper's multi-site ladder → "no pics". Scraper now answers ≤40s (bounded engine) but keep headroom for cold starts. */
+    const r = await axios.post(`${SCRAPER_URL}/search`, body, { timeout: 150000,   /* v92.9.9: 45s always lost to the scraper's multi-site ladder → "no pics". Scraper now answers ≤40s (bounded engine) but keep headroom for cold starts. */
+      /* v92.9.43: an uncapped response used to balloon the heap — one of the exit-134 paths. */
+      maxContentLength: 8 * 1024 * 1024, maxBodyLength: 2 * 1024 * 1024 });
     /* v91: MOST-RELEVANT first — word-hit ranking over the URL slugs,
      * own-chain domains as tiebreak (v90.3 authenticity kept) */
     return { ok:true, images: rankRelevant(cleanResults(r.data?.images), query, myLinks), site, myLinks: r.data?.myLinks || 0 };
@@ -3814,7 +3817,8 @@ async function scraperGif(query, nsfw=false, prefer=null, boostCat=null){
     if (nsfw) params.nsfw = '1';
     const gifLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV, siteHealth.healthyLinks('gifs', !!nsfw, null, boostCat)))];
     if (gifLinks.length) params.myLinks = gifLinks.join(',');
-    const r = await axios.get(`${SCRAPER_URL}/gif`, { params, timeout: 90000 });   /* v92.9.9: was 30000 — gif hunts walk several slots; 30s killed half the answers */
+    const r = await axios.get(`${SCRAPER_URL}/gif`, { params, timeout: 90000,   /* v92.9.9: was 30000 — gif hunts walk several slots; 30s killed half the answers */
+      maxContentLength: 8 * 1024 * 1024 });
     /* v91: most-relevant gifs first, same ranking as image search.
      * v92.5 BUGFIX: this called gifLinks.split(',') — but gifLinks is an
      * ARRAY (it was built by concat/Set above), so EVERY gif search
@@ -10190,17 +10194,31 @@ function aiShedded(){ return cmdsPerSec() > 6; }        /* 12/s flood → brain 
  * MEMORY_RECYCLE=0 disables. Never during pairing (QR) or the first 3 min
  * of a boot (let auth + self-test settle first). */
 const MEM_RECYCLE_MB = Math.max(MEM_CRITICAL_MB, parseInt(process.env.MEM_RECYCLE_MB || '465', 10));
+/* v92.9.43 TIER-0 HEAP GUARD — Render's "error 134" emails = V8 SIGABRT
+ * ('Allocation failed — JavaScript heap out of memory'), NOT a kernel kill.
+ * With --max-old-space-size=320 V8 aborts the instant the JS HEAP hits 320MB —
+ * while RSS can still be ~350-420MB, below every RSS tier — and the
+ * QR-pairing / boot-young exemptions kept this guard silent exactly when
+ * v92.9.42's scraper pushes + verify wait were in flight. The heap guard
+ * watches heapUsed itself: ≥ HEAP_RECYCLE_MB (78% of the flag) for 2
+ * consecutive ticks = graceful recycle BEFORE V8 can abort. It acts even
+ * while pairing — a SIGABRT during QR pairing loses the QR anyway, a clean
+ * exit(75) keeps the session intact. HEAP_RECYCLE_MB=0 disables. */
+const HEAP_RECYCLE_MB = parseInt(process.env.HEAP_RECYCLE_MB || '250', 10);
+const MEM_BOOT_GRACE_MS = Math.max(1000, parseInt(process.env.MEM_BOOT_GRACE_MS || '60000', 10));   /* v92.9.43: env-tunable so smoke tests can run the heap guard fast */
+let heapStrikes = 0;
 let recycleStrikes = 0, recycling = false, recyclingAt = 0;
-function gracefulRecycle(rssMB){
+function gracefulRecycle(mb, kind){
+  kind = kind || 'rss';
   if (recycling) return;
   recycling = true; recyclingAt = Date.now();
-  pushLog('error', 'memguard', rssMB + 'MB held ≥ ' + MEM_RECYCLE_MB + 'MB for 45s DESPITE closed gates + trims — GRACEFUL SELF-RECYCLE: Baileys native buffers cannot be JS-freed (upstream #745); exiting CLEANLY so the session survives (an OOM kill here would corrupt it instead). Back online in ~60s.');
+  pushLog('error', 'memguard', mb + 'MB ' + kind + ' held past the ' + kind + ' limit DESPITE closed gates + trims — GRACEFUL SELF-RECYCLE (the exit-134 fix): ' + kind + ' memory Baileys/the media path cannot JS-free would end in a V8 SIGABRT (Render "error 134") — instead we exit CLEANLY (75) so the session survives and Render restarts in ~60s.');
   try { savePolicy(); } catch(e){}
   /* flush the debounced learning write NOW (the debouncer would fire after exit) */
   try { fs.writeFileSync(LEARNING_DATA_FILE, JSON.stringify(Object.fromEntries(learningData), null, 2)); } catch(e){}
   try {
     if (typeof ADMIN_JID !== 'undefined' && ADMIN_JID && typeof sendBuffer === 'function'){
-      sendBuffer(ADMIN_JID, { text: '♻️ Memory ' + rssMB + 'MB held past ' + MEM_RECYCLE_MB + 'MB after full trims — recycling CLEANLY to protect the session (WhatsApp upstream cannot free its media buffers). Back online in ~60s.' }, 1, 'fast', 'admin', false).catch(function(){});
+      sendBuffer(ADMIN_JID, { text: '♻️ ' + kind + ' memory ' + mb + 'MB held past its limit after full trims — recycling CLEANLY to protect the session (the alternative is Render error 134). Back online in ~60s.' }, 1, 'fast', 'admin', false).catch(function(){});
     }
   } catch(e){}
   setTimeout(function(){
@@ -10209,7 +10227,22 @@ function gracefulRecycle(rssMB){
   }, 2500);
 }
 function memGuardTick(){
-  const rssMB = Math.round(process.memoryUsage().rss / 1048576);
+  const mu = process.memoryUsage();
+  const rssMB = Math.round(mu.rss / 1048576);
+  /* tier 0 — v92.9.43 HEAP guard (fires FIRST: V8 aborts at heap 320MB while
+   * RSS is still ~350-420MB, so the RSS tiers below never got a say) */
+  if ((process.env.MEMORY_RECYCLE || '') !== '0' && HEAP_RECYCLE_MB > 0 && process.uptime() * 1000 > MEM_BOOT_GRACE_MS && !recycling){
+    const heapMB = Math.round(mu.heapUsed / 1048576);
+    if (heapMB >= HEAP_RECYCLE_MB){
+      heapStrikes++;
+      pushLog('warn', 'memguard', 'heap ' + heapMB + 'MB ≥ ' + HEAP_RECYCLE_MB + 'MB (' + heapStrikes + '/2 strikes) — trims + gc; 2 strikes = clean recycle');
+      /* v92.9.43 fast-panic lane: heap ≥ strike+40MB is ~40MB under V8's abort
+       * line — a spike that fast outruns the 2-tick wait, so recycle NOW.
+       * (Proof harness scripts/memguard-proof.js — a 4MB/120ms hog killed an
+       * unguarded process with exit 134; the fast-panic lane wins that race.) */
+      if (heapStrikes >= 2 || heapMB >= HEAP_RECYCLE_MB + 40){ gracefulRecycle(heapMB, 'heap'); return; }
+    } else heapStrikes = 0;
+  }
   /* tier 3 — recycle (guarded: never while pairing, never inside 3 min of boot) */
   if ((process.env.MEMORY_RECYCLE || '') !== '0' && rssMB >= MEM_RECYCLE_MB && !recycling){
     const bootYoung = (process.uptime() * 1000) < 180000;
@@ -10217,7 +10250,7 @@ function memGuardTick(){
     if (bootYoung || pairing){ recycleStrikes = 0; }
     else {
       recycleStrikes++;
-      if (recycleStrikes >= 3){ gracefulRecycle(rssMB); return; }
+      if (recycleStrikes >= 3){ gracefulRecycle(rssMB, 'rss'); return; }
     }
   } else if (rssMB < MEM_RECYCLE_MB - 15){
     recycleStrikes = 0;
@@ -10235,7 +10268,7 @@ function memGuardTick(){
     pushLog('success', 'memguard', rssMB + 'MB — memory recovered, media gate reopened');
   }
 }
-setInterval(memGuardTick, 15000);
+setInterval(memGuardTick, Math.max(2000, parseInt(process.env.MEM_TICK_MS || '5000', 10)));
 function gateMediaOpen(){ return !gateState.memHigh; }
 function gateBusyNote(chatJid, kind, waitS){
   const last = gateState.busyReplied.get(chatJid) || 0;
@@ -10867,9 +10900,12 @@ function internalContentByKind(buf, kind, mime, caption){
   if (kind === 'music' || kind === 'audio') return { audio: buf, mimetype: mime && mime.startsWith('audio/') ? mime : 'audio/mpeg', caption };
   return { image: buf, mimetype: mime && mime.startsWith('image/') ? mime : 'image/jpeg', caption };
 }
-app.post('/internal/media', express.raw({ type: '*/*', limit: '64mb' }), function(req, res){
+app.post('/internal/media', express.raw({ type: '*/*', limit: '48mb' }), function(req, res){
+  /* v92.9.43: 64mb → 48mb — the scraper's byte gate caps video at 45MB MAX_MB,
+   * so 48 covers every legal push without letting a rogue client pin 64MB of
+   * external memory on a 512MB box. */
   if (!internalTokenOk(req)) return res.status(403).json({ ok: false, error: 'bad token' });
-  const buf = Buffer.from(req.body || Buffer.alloc(0));
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || Buffer.alloc(0));   /* v92.9.43: no double copy when express.raw already gave a Buffer */
   if (!buf.length) return res.status(400).json({ ok: false, error: 'empty body' });
   const kind = String(req.get('x-bb-kind') || 'image').toLowerCase();
   const mime = String(req.get('x-bb-mime') || req.get('content-type') || '').split(';')[0];
@@ -10906,7 +10942,9 @@ app.post('/internal/media', express.raw({ type: '*/*', limit: '64mb' }), functio
   }
 });
 let verifyResultWaiter = null;                  /* deploy selftest awaits this */
-app.post('/internal/verify-result', express.json({ limit: '32mb' }), function(req, res){
+app.post('/internal/verify-result', express.json({ limit: '2mb' }), function(req, res){
+  /* v92.9.43: 32mb → 2mb — the verdict report is ~120KB (78 slots × 5 queries);
+   * a 32MB JSON.parse was a free 64MB heap spike waiting for a bad day. */
   if (!internalTokenOk(req)) return res.status(403).json({ ok: false, error: 'bad token' });
   const r = req.body || {};
   if (!Array.isArray(r.results)) return res.status(400).json({ ok: false, error: 'results[] required' });
@@ -13959,6 +13997,15 @@ function startSelfKeepAlive(){
         connectBot().catch(function(){});
       }
     }
+    /* v92.9.43: KEEP THE SCRAPER WARM — every cold start of intelligent-scraper
+     * answered the Site Browser / probe sweeps with a 502 and "Unexpected end of
+     * JSON input" (the panel test at 23:02). One GET through Render's public edge
+     * counts as inbound traffic, so the scraper's free instance never spins down
+     * while this bot is alive — same 10-min cadence, fire-and-forget. */
+    try {
+      const sr = await fetch(SCRAPER_URL + '/ping', { signal: AbortSignal.timeout(30000) });
+      pushLog('info','keepalive','scraper ping ' + SCRAPER_URL + '/ping → ' + sr.status + ' (kept warm — no cold-start 502s)');
+    } catch(e){ pushLog('warn','keepalive','scraper ping failed (cold start?): ' + e.message); }
   }, SELF_KEEPALIVE_MS).unref();
   pushLog('info','keepalive','self-keepalive ON → GET ' + SELF_KEEPALIVE_URL + '/ping every ' + (SELF_KEEPALIVE_MS/60000) + ' min — service NEVER idles out, cron-job.org no longer required for the bot');
 }

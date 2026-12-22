@@ -22,8 +22,8 @@
    "category": "global"
   },
   {
-   "name": "global-sexcom-gifs",
-   "url": "https://www.sex.com/?s={query} gif",
+   "name": "global-sexcom-gifs (substitute)",
+   "url": "https://www.xvideos.com/?k={query} gif",
    "kind": "gifs",
    "nsfw": true,
    "category": "global"
@@ -267,8 +267,8 @@
    "category": "southafrica"
   },
   {
-   "name": "southafrica-img-sexcom",
-   "url": "https://www.sex.com/?s=south african {query}",
+   "name": "southafrica-img-sexcom (substitute)",
+   "url": "https://www.imagefap.com/?s=south african {query}",
    "kind": "images",
    "nsfw": true,
    "category": "southafrica"

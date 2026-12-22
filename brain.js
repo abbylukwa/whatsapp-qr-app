@@ -50,7 +50,8 @@ const ADMIN_COMMANDS = new Set([
   'forgetdocs','updates','tasks','canceltask','today','week',
   'timetable','weather','pause','resume','offline','online','limit',
   'unlimit','force','ad','adsend',
-  'search','links'   /* v93.0: the group-archive search commands */
+  'search','links',   /* v93.0: the group-archive search commands */
+  'tutorial','sitehealth'   /* v93.1: the how-it-works card + function test */
 ]);
 
 /* action vocabulary per mode — anything else is rejected */

@@ -1376,6 +1376,62 @@ musicDrops.init({
     kind: 'audio', mimetype: mime, caption, priority: 3, lane: 'slow', taskType: 'sched', typing: false
   })
 });
+
+/* ═══ v93.1 ADMIN TUTORIAL — the boss: "the bot is supposed to tell the
+ * admin how everything works and test it." The tutorial card goes to the
+ * ADMIN'S DM (outbound — the inbound DM blackout does not apply), then the
+ * bot tests ITS OWN FUNCTIONS one by one and sends the ✅/❌ card:
+ * scraper · pics search · gif search · video search (each with a DIFFERENT
+ * kind-appropriate query) · music feed · rolling memory · one-by-one queue ·
+ * disk guard · site health · the send path itself. Auto-sent 45s after the
+ * first connect (TUTORIAL_ON_BOOT=0 disables), and on demand: !tutorial ═══ */
+const adminTutorial = require('./admin-tutorial');
+let tutorialArmed = false;
+async function sendAdminTutorial(reason){
+  pushLog('info', 'tutorial', 'sending tutorial card to admin (' + reason + ')');
+  const st = {};
+  try { st.registry = (siteHealth.registry() || []).length; } catch (e) {}
+  try { const s = siteHealth.summary(); st.alive = s.alive; } catch (e) {}
+  try {
+    const r = await axios.get(SCRAPER_URL + '/my-links', { timeout: 8000 });
+    const L = (r.data && (r.data.links || r.data)) || [];
+    st.scraper = Array.isArray(L) ? L.filter(x => x.enabled !== false).length : '?';
+  } catch (e) { st.scraper = '?'; }
+  let sentOk = false;
+  try {
+    await sendBuffer(ADMIN_JID, { text: adminTutorial.buildTutorial(st) }, 2, 'fast', 'admin', false, { adminTrigger: true });
+    sentOk = true;
+    pushLog('success', 'tutorial', 'tutorial card sent to admin (' + reason + ') — running the function test');
+    const t = await adminTutorial.runFunctionTest({
+      scraperUrl: () => SCRAPER_URL,
+      searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
+      searchGif: (q, prefer) => scraperGif(q, false, prefer, null),
+      searchVideo: (q, prefer) => scraperVideo(q, null, prefer, null),
+      newReleases: (n) => musicEngine.newReleases(n),
+      convoLines: (jid) => convoLines(jid),
+      mainGroup: () => mainGroupJid,
+      queueStats: () => mediaQueue.stats(),
+      diskFreeMB: () => diskFreeMB(),
+      siteHealth: () => siteHealth.summary(),
+      sentOk
+    });
+    await sendBuffer(ADMIN_JID, { text: t.card }, 2, 'fast', 'admin', false, { adminTrigger: true });
+    pushLog(t.pass === t.total ? 'success' : 'warn', 'tutorial', 'function test: ' + t.pass + '/' + t.total + ' OK');
+  } catch (e) {
+    pushLog('warn', 'tutorial', 'admin tutorial failed (' + reason + '): ' + e.message);
+  }
+}
+function armAdminTutorial(){
+  if (tutorialArmed) return;
+  tutorialArmed = true;
+  if ((process.env.TUTORIAL_ON_BOOT || '1') === '0'){
+    pushLog('info', 'tutorial', 'TUTORIAL_ON_BOOT=0 — auto-tutorial off (!tutorial still works)');
+    return;
+  }
+  /* +45s: after the +20s deploy selftest arms, so the two admin cards
+   * never collide in the fast lane */
+  setTimeout(() => { sendAdminTutorial('boot').catch(e => pushLog('warn', 'tutorial', 'boot: ' + e.message)); }, 45000).unref?.();
+}
 /* v87: NSFW video search pool for the designated group's auto-drop —
  * generic terms by default, extend via NSFW_QUERIES env (comma-separated). */
 const NSFW_QUERIES = (process.env.NSFW_QUERIES || 'persian,irani,iranian,iran')
@@ -8080,6 +8136,12 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       }
       break;
     }
+    case 'tutorial': {
+      /* v93.1: the full how-it-works card + a live function test, on demand */
+      await reply('📚 Preparing the tutorial + function test — two cards incoming…');
+      await sendAdminTutorial('!tutorial');
+      break;
+    }
     case 'monitor': {
       /* v92.9.18: today's audit trail — queries, downloads, sends, mods */
       await reply(monitor.summary());
@@ -9952,6 +10014,10 @@ async function connectBot(){
         /* v92.9.29 DEPLOY SELF-TEST — active links + 5 site-pinned test
          * images into the verified group, report to the admin. Once. */
         setTimeout(function(){ armDeploySelfTest(); }, 20000);
+
+        /* v93.1 ADMIN TUTORIAL — how everything works + the function test,
+         * straight to the admin's DM (outbound — DM blackout is inbound-only) */
+        armAdminTutorial();
 
         detectAIBackend().catch(e => pushLog('error','ai','detect: '+e.message));
 
@@ -14469,6 +14535,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
      * ADMIN env: ENABLE_SCHOOL=true or panel toggle. */
     if (LOADTEST){
       makeLoadtestStub();
+      armAdminTutorial();                     /* v93.1: the stub "connected" — arm exactly like a real connect (guard prevents double-fire) */
       // School stub skipped in v82 (single-account mode by default)
     } else {
       /* v92.9.39 BOOT 3/3 — the last task starts ONLY after 1 and 2 finished */

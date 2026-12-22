@@ -32,6 +32,18 @@ function isLocalOnlyCat(cat){ return LOCAL_ONLY_CATS.has(String(cat || '')); }
 const PROBE_CONC        = 3;                     /* gentle — avoid 429s */
 const LOCAL_SAMPLE_MAX  = 40;                    /* v92.9.31: local fallback cap — never sweep 243 sites on the bot's box */
 const PROBE_QUERY       = process.env.SITE_PROBE_QUERY || 'amateur';
+/* v93.1: PER-KIND PROBE QUERIES — the boss: "make sure the test is different
+ * from vid, gif and pics." Videos, images and gifs are each probed with their
+ * OWN search term, so a gif site is validated by a gif-worthy query and a
+ * video site by a video-worthy one — never a shared term. */
+const PROBE_QUERIES_KIND = {
+  images: process.env.SITE_PROBE_QUERY_IMAGES || 'amateur',
+  gifs:   process.env.SITE_PROBE_QUERY_GIFS   || 'dance',
+  videos: process.env.SITE_PROBE_QUERY_VIDEOS || 'new'
+};
+function probeQueryFor(kind){
+  return PROBE_QUERIES_KIND[String(kind || 'videos').toLowerCase()] || PROBE_QUERY;
+}
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 let registry = [];
@@ -92,8 +104,8 @@ function saveHealth(){
 }
 
 /* ── probe ONE site search URL (the real working check) ─────────────── */
-async function probeSite(template, timeoutMs = 14000){
-  const url = String(template).replace(/\{query\}/g, encodeURIComponent(PROBE_QUERY));
+async function probeSite(template, timeoutMs = 14000, query){
+  const url = String(template).replace(/\{query\}/g, encodeURIComponent(query || PROBE_QUERY));
   const t0 = Date.now();
   try {
     const r = await axios.get(url, { timeout: timeoutMs, maxRedirects: 4,
@@ -185,23 +197,36 @@ async function probeAll(opts = {}){
      * box — the boot OOM. Same default as server.js SCRAPER_URL. */
     const scraperBase = (process.env.SCRAPER_URL || process.env.SCRAPER || 'https://intelligent-scraper.onrender.com').replace(/\/+$/, '');
     {
-      try {
-        const base = scraperBase;
-        const r = await axios.post(base + '/probe-urls',
-          { urls: registry.map(s => s.url), query: PROBE_QUERY, timeout: opts.timeout || 14000 },
-          { timeout: 300000, maxContentLength: 8 * 1024 * 1024 });
-        if (r.data && r.data.ok && r.data.results){
-          for (const [url, res] of Object.entries(r.data.results)){
-            if (!registry.some(s => s.url === url)) continue;    /* only known sites */
-            if (res && res.ok){ markOk(url, res.ms || 0); alive++; }
-            else { markFail(url, res ? res.why : 'no-verdict'); dead++; }
+      /* v93.1: THREE probe calls — one per kind, EACH with its own query
+       * (videos probed with a video term, images with an image term, gifs
+       * with a gif term — the boss: "make sure the test is different") */
+      const byKind = { videos: [], images: [], gifs: [] };
+      for (const s of registry) (byKind[s.kind] || byKind.videos).push(s.url);
+      let scraperServed = 0;
+      for (const k of Object.keys(byKind)){
+        const urls = byKind[k];
+        if (!urls.length) continue;
+        try {
+          const r = await axios.post(scraperBase + '/probe-urls',
+            { urls, query: probeQueryFor(k), timeout: opts.timeout || 14000 },
+            { timeout: 300000, maxContentLength: 8 * 1024 * 1024 });
+          if (r.data && r.data.ok && r.data.results){
+            scraperServed++;
+            for (const [url, res] of Object.entries(r.data.results)){
+              if (!registry.some(s => s.url === url)) continue;    /* only known sites */
+              if (res && res.ok){ markOk(url, res.ms || 0); alive++; }
+              else { markFail(url, res ? res.why : 'no-verdict'); dead++; }
+            }
           }
-          log('info', 'sitehealth', `probe sweep (via scraper) done in ${Math.round((Date.now()-t0)/1000)}s — ${alive} alive, ${dead} down`);
-          return { alive, dead, ms: Date.now() - t0, via: 'scraper' };
+        } catch (e) {
+          log('warn', 'sitehealth', 'scraper probe (' + k + ') unavailable (' + e.message.slice(0, 60) + ')');
         }
-      } catch (e) {
-        log('warn', 'sitehealth', 'scraper probe unavailable (' + e.message.slice(0, 60) + ') — probing locally');
       }
+      if (scraperServed > 0){
+        log('info', 'sitehealth', `probe sweep (via scraper, per-kind queries) done in ${Math.round((Date.now()-t0)/1000)}s — ${alive} alive, ${dead} down`);
+        return { alive, dead, ms: Date.now() - t0, via: 'scraper' };
+      }
+      log('warn', 'sitehealth', 'scraper probe unavailable for all kinds — probing locally');
     }
     /* v92.9.31 LOCAL FALLBACK SAMPLE: scraper unreachable → probe at most
      * LOCAL_SAMPLE_MAX (priority = registry order), never the full 243 —
@@ -217,7 +242,7 @@ async function probeAll(opts = {}){
           /* skip sites checked recently (unless force) */
           if (Date.now() - (h.lastCheck || 0) < PROBE_INTERVAL_MS && h.ok !== false) { alive++; continue; }
         }
-        const r = await probeSite(s.url, opts.timeout || 14000);
+        const r = await probeSite(s.url, opts.timeout || 14000, probeQueryFor(s.kind));
         if (r.ok){ markOk(s.url, r.ms); alive++; }
         else { markFail(s.url, r.why); dead++; }
         await new Promise(res => setTimeout(res, 250));   /* gentle pacing */

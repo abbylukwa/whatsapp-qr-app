@@ -2873,7 +2873,29 @@ async function pickedHuntInner(chatJid, pick){
     if (r.ok && finalList.length){
       rememberSearch(chatJid, isGif ? 'gif' : 'image', finalList, q, pick.nsfw);
       const sent = await sendRelevantBatch(chatJid, pick.count, { taskType, nsfw: pick.nsfw, explicitCount: pick.count });
-      if (sent) return true;
+      /* v93.2.1 FILL-TO-COUNT — the boss picked "1 4": 4 items must arrive.
+       * Small sites and thin queries return less than asked; the shortfall
+       * is topped up from the LANGUAGE-DEFAULT sites (deterministic, never
+       * a random slot). Extras join the SAME remembered search so "next"
+       * keeps serving the combined pool. */
+      let sentTotal = sent;
+      if (sentTotal < pick.count){
+        const alternates = [defSite].concat(defSites.slice(1)).filter(s => s && s.name !== pick.site.name);
+        for (const alt of alternates){
+          if (sentTotal >= pick.count) break;
+          try {
+            const altQr = await huntOne(alt.name);
+            const altList = altQr.result && altQr.result.ok ? (isGif ? altQr.result.gifs : altQr.result.images) : [];
+            if (!altList.length) continue;
+            const st = lastSearchByChat.get(chatJid);
+            if (st) st.results = st.results.concat(altList);
+            const more = await sendRelevantBatch(chatJid, pick.count - sentTotal, { taskType, nsfw: pick.nsfw, explicitCount: pick.count - sentTotal });
+            sentTotal += more;
+            try { await sendBuffer(chatJid, { text: await t2(chatJid, 'Topped up from ' + alt.name + ' (default for your language) to reach ' + pick.count + '.') }, 3, 'slow', taskType, true); } catch(e){}
+          } catch (e) { pushLog('warn', 'picker', 'fill-to-count: ' + e.message); }
+        }
+      }
+      if (sentTotal) return true;
     }
   }
   try {

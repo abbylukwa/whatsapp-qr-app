@@ -219,7 +219,11 @@ function bootServer(port){
       cwd: ROOT,
       env: Object.assign({}, process.env, {
         LOADTEST: '1', PORT: String(port), SCRAPER_URL: 'http://127.0.0.1:' + MOCK_PORT,
-        AUTO_TRANSLATE: 'false', ADMIN_PHONE: ADMIN, LOADTEST_PORT_JITTER: '0'
+        AUTO_TRANSLATE: 'false', ADMIN_PHONE: ADMIN, LOADTEST_PORT_JITTER: '0',
+        /* v93.0: this sim exercises the DM allowlist/gate machinery, so it
+         * opts out of the production DM blackout (DM_BLACKOUT=1 default).
+         * The blackout itself is proven in test-v93.js T1 on the default env. */
+        DM_BLACKOUT: '0'
       }),
       stdio: ['ignore', 'pipe', 'pipe']
     });

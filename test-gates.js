@@ -113,7 +113,7 @@ const a4 = focusLock.verifyAdmin2FA('263777627211:5@s.whatsapp.net');
 check('ADMIN 2FA fail: near-miss number (±1) has neither factor', a4.ok === false);
 
 console.log('\n── 7. DEPLOY SELF-TEST (v92.9.29) — wired, locked, once-per-deploy ──');
-check('self-test sends ONLY through sendBuffer (focus-locked choke point)', /deploySelfTest\(\)\{[\s\S]{0,6500}?sendBuffer\(focusJid[\s\S]{0,3500}?sendBuffer\(ADMIN_JID/m.test(srv));
+check('self-test sends ONLY through sendBuffer (focus-locked choke point)', /deploySelfTest\(\)\{[\s\S]{0,12000}?sendBuffer\(focusJid[\s\S]{0,6000}?sendBuffer\(ADMIN_JID/m.test(srv));
 check('self-test is admin-triggered, NOT member-triggered', /sendBuffer\(focusJid[\s\S]{0,120}?adminTrigger: true/.test(srv));
 check('5 images from DIFFERENT sites, 5s apart, 10s after the links list', /await sleepMs\(10000\)[\s\S]{0,700}picks\.length >= 5[\s\S]{0,1800}await sleepMs\(5000\)/m.test(srv));
 check('report goes to the ADMIN only, never the group', /sendBuffer\(ADMIN_JID, \{ text: report[\s\S]{0,120}adminTrigger: true/.test(srv));

@@ -49,7 +49,8 @@ const ADMIN_COMMANDS = new Set([
   'music','st','nsfwvideo','menu','study','deadlines','pdf','docs',
   'forgetdocs','updates','tasks','canceltask','today','week',
   'timetable','weather','pause','resume','offline','online','limit',
-  'unlimit','force','ad','adsend'
+  'unlimit','force','ad','adsend',
+  'search','links'   /* v93.0: the group-archive search commands */
 ]);
 
 /* action vocabulary per mode — anything else is rejected */

@@ -30,7 +30,13 @@
  * ═══════════════════════════════════════════════════════════════════════ */
 'use strict';
 
-const MAX_ACTIVE = parseInt(process.env.MEDIA_QUEUE_CONCURRENCY || '2', 10);
+/* v93.0 ONE-BY-ONE — the boss: "all downloads and all callings are done
+ * one by one … if users requests downloads it should take minimum seconds."
+ * MAX_ACTIVE now defaults to 1 (STRICTLY one fetch in flight) and every
+ * enqueue takes a PRIORITY flag: live member requests ride the priority
+ * lane and are picked before any scheduled drop, so user asks are served
+ * in minimum seconds even when the scheduler is mid-wave. */
+const MAX_ACTIVE = Math.max(1, parseInt(process.env.MEDIA_QUEUE_CONCURRENCY || '1', 10));
 const COALESCE_MS = 90 * 1000;         /* same request window */
 const MAX_PENDING = Math.max(2, parseInt(process.env.MEDIA_QUEUE_MAX_PENDING || '10', 10));
 const MAX_PER_CHAT = Math.max(1, parseInt(process.env.MEDIA_QUEUE_MAX_PER_CHAT || '2', 10));
@@ -63,14 +69,24 @@ function pump(){
     if (!q.length) queues.delete(chatJid);
   }
   while (active < MAX_ACTIVE){
-    /* round-robin: pick the chat whose head waited longest */
-    let pick = null, pickChat = null;
+    /* v93.0: PRIORITY lane first — a live member request never waits
+     * behind a scheduled drop, even INSIDE one chat's queue (the searcher
+     * group is both the drop target AND the members' chat); within a
+     * lane, oldest first */
+    let pick = null, pickChat = null, pickIdx = 0;
     for (const [chatJid, q] of queues){
-      if (q.length && (!pick || q[0].enqAt < pick.enqAt)){ pick = q[0]; pickChat = chatJid; }
+      if (!q.length) continue;
+      const pIdx = q.findIndex(x => x && x.pr);
+      const ci = pIdx === -1 ? 0 : pIdx;
+      const h = q[ci];
+      const hPr = !!(h && h.pr);
+      if (!pick || (hPr && !pick.pr) || (hPr === !!pick.pr && h.enqAt < pick.enqAt)){
+        pick = h; pickChat = chatJid; pickIdx = ci;
+      }
     }
     if (!pick) return;
     const q = queues.get(pickChat);
-    q.shift();
+    q.splice(pickIdx, 1);
     if (!q.length) queues.delete(pickChat);
     active++;
     /* coalesced shared job resolves everyone with the same result */
@@ -91,11 +107,12 @@ function pump(){
   }
 }
 
-/* enqueue(chatJid, kind, query, fn) → Promise<{shared, position, result}>
+/* enqueue(chatJid, kind, query, fn, opts) → Promise<{shared, position, result}>
  * v92.9.9g: a FULL room refuses instantly — the caller gets
  * { __refused:'full'|'perchat', error } instead of a queued promise, so
- * the user hears "busy, N ahead" right away instead of waiting forever. */
-function enqueue(chatJid, kind, query, fn){
+ * the user hears "busy, N ahead" right away instead of waiting forever.
+ * v93.0: opts.priority=true puts the job on the fast lane (user requests). */
+function enqueue(chatJid, kind, query, fn, opts){
   const key = normKey(chatJid, kind, query);
   /* same request already running → share its result */
   const shared = inflight.get(key);
@@ -121,7 +138,7 @@ function enqueue(chatJid, kind, query, fn){
     let q = queues.get(chatJid);
     if (!q){ q = []; queues.set(chatJid, q); }
     const position = q.length + active + 1;
-    q.push({ key, fn, resolve, reject, enqAt: Date.now() });
+    q.push({ key, fn, resolve, reject, enqAt: Date.now(), pr: !!(opts && opts.priority) });
     pump();
     resolve.__position = position;   /* informational only */
   }).then(r => ({ shared: false, position: 0, result: r }))
@@ -132,8 +149,8 @@ function enqueue(chatJid, kind, query, fn){
  * what to do with { shared, result }.
  * v92.9.9g: refusals come back as result.ok=false — every existing caller
  * checks .ok, so ALL call sites get honest "busy" replies for free. */
-function run(chatJid, kind, query, fn){
-  return enqueue(chatJid, kind, query, fn);
+function run(chatJid, kind, query, fn, opts){
+  return enqueue(chatJid, kind, query, fn, opts);
 }
 
 function init(logFn){ log = logFn || function(){}; return { maxActive: MAX_ACTIVE, coalesceMs: COALESCE_MS, maxPending: MAX_PENDING, maxPerChat: MAX_PER_CHAT, jobTtlMs: JOB_TTL_MS }; }

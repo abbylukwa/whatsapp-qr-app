@@ -1,0 +1,23 @@
+{
+  "_README": "v93.0 — every trigger word in ONE file (refined per the boss's spec). Member commands are dot-prefixed and work in the searcher group only. Admin commands are bang-prefixed and also work in the searcher group (DMs are blacked out entirely — DM_BLACKOUT=1). Aliases are lowercase; matching is case-insensitive. .search/.find/.links are parsed in server.js (v93.0 GROUP ARCHIVE SEARCH); .play/nsfw.* ride the short-command chain; ! commands live in handleAdminCommand.",
+  "memberPrefix": ".",
+  "adminPrefix": "!",
+  "member": {
+    "search":     { "aliases": ["search", "find"],        "args": "<words>",            "desc": "Search this group's saved messages — houses, links, anything posted. Example: .search houses" },
+    "links":      { "aliases": ["links", "grouplinks"],   "args": "",                   "desc": "Show every group invite link the bot has seen (it auto-joins new ones slowly)" },
+    "play":       { "aliases": ["play"],                  "args": "<artist - song> [mp3|mp4]", "desc": "Music: mp3 audio (default) or mp4 video" },
+    "nsfw.play":  { "aliases": ["nsfw.play"],             "args": "<query>",            "desc": "Video search (activated groups only)" },
+    "nsfw.see":   { "aliases": ["nsfw.see"],              "args": "<query>",            "desc": "Image search (activated groups only)" },
+    "nsfw.gif":   { "aliases": ["nsfw.gif"],              "args": "<query>",            "desc": "GIF search (activated groups only)" },
+    "next":       { "aliases": ["next", "more"],          "args": "",                   "desc": "Continue the last search — next results" },
+    "help":       { "aliases": ["help"],                  "args": "",                   "desc": "This menu" }
+  },
+  "admin": {
+    "broadcast":  { "aliases": ["broadcast", "bcgroup"],  "args": "<text>",             "desc": "Broadcast text to all groups — typing shows ~2s per word, then a random 1-5 min gap between groups" },
+    "bcdm":       { "aliases": ["all", "bcdm"],           "args": "<text>",             "desc": "Broadcast text to whitelisted DMs (same human pacing)" },
+    "help":       { "aliases": ["help"],                  "args": "",                   "desc": "Full admin command menu" }
+  },
+  "schedule": {
+    "_desc": "Automatic (no trigger words): site-rotator sends per-site drops every hour with alternating rest hours; music-drops send only NEW releases, 3 random times a day. Env toggles: ROTATION_ENABLED, MUSIC_DROPS_ENABLED."
+  }
+}

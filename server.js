@@ -1330,6 +1330,52 @@ videoScheduler.initVideoScheduler({
     try { multiPlatform.onNSFWVideoSent(videoData); } catch (e) {}
   }
 });
+
+/* ═══ v93.0 SITE-ROTATOR — the everyday-forever drop schedule: the site
+ * roster splits into two alternating halves; each hour ONE half sends
+ * (image sites → album of up to 12 photos seconds apart · gif sites →
+ * up to 5 gifs · video sites → 1-2 videos), the other half RESTS, then
+ * they swap. Strictly sequential items, one-by-one with the rest of the
+ * pipeline. Toggle: env ROTATION_ENABLED=0. Status in !sched-adjacent
+ * logs (tag 'rotator'). ═══ */
+const siteRotator = require('./site-rotator');
+siteRotator.init({
+  log: pushLog,
+  scraperUrl: () => SCRAPER_URL,
+  targetGroup: () => mainGroupJid,
+  isActiveGroup: (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
+    && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid)),
+  searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
+  searchGif: (q, prefer) => scraperGif(q, false, prefer, null),
+  searchVideo: (q, prefer) => scraperVideo(q, null, prefer, null),
+  sendImage: (jid, url, caption) => sendImageSafe(jid, url, caption, 3, 'slow', 'sched', false),
+  sendGif: (jid, url, caption) => sendGifSafe(jid, url, caption, 3, 'slow', 'sched', false),
+  sendVideo: (jid, vid, caption) => sendMediaUrl(jid, vid.mediaUrl, {
+    kind: 'video', mimetype: vid.mimetype || 'video/mp4', caption,
+    priority: 3, lane: 'slow', taskType: 'sched', typing: false
+  }),
+  sendAudio: (jid, url, mime, caption) => sendMediaUrl(jid, url, {
+    kind: 'audio', mimetype: mime, caption, priority: 3, lane: 'slow', taskType: 'sched', typing: false
+  }),
+  queries: () => ({ image: siteRotator.ROTATION_QUERIES[Math.floor(Math.random() * siteRotator.ROTATION_QUERIES.length)] || 'trending' })
+});
+
+/* ═══ v93.0 MUSIC-DROPS — music NEVER auto-drops except on NEW releases:
+ * 3 random hours a day (reshuffled daily), one never-before-sent track
+ * from the Audius trending feed, silent skip when nothing is new.
+ * On-request music (.play) is untouched. Toggle: MUSIC_DROPS_ENABLED=0. ═══ */
+const musicDrops = require('./music-drops');
+musicDrops.init({
+  log: pushLog,
+  targetGroup: () => mainGroupJid,
+  isActiveGroup: (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
+    && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid)),
+  newReleases: (n) => musicEngine.newReleases(n),
+  getMusic: (q) => musicDownload(q, 'audio'),
+  sendAudio: (jid, url, mime, caption) => sendMediaUrl(jid, url, {
+    kind: 'audio', mimetype: mime, caption, priority: 3, lane: 'slow', taskType: 'sched', typing: false
+  })
+});
 /* v87: NSFW video search pool for the designated group's auto-drop —
  * generic terms by default, extend via NSFW_QUERIES env (comma-separated). */
 const NSFW_QUERIES = (process.env.NSFW_QUERIES || 'persian,irani,iranian,iran')
@@ -1622,6 +1668,205 @@ function contentBlocked(text){
   if (!text) return null;
   for (const re of CONTENT_BLOCKLIST){ if (re.test(String(text))) return re.source; }
   return null;
+}
+
+/* ══════════════════════════════════════════════════════════════
+ *  v93.0 SEARCHER RULES — the boss's December spec, in one place:
+ *   1. DM BLACKOUT      — "all dms are ignored no matter what"
+ *   2. CONVO MEMORY     — rolling 15-entry user+bot memory per group,
+ *                         refreshed on every message ("save the
+ *                         conversation up to 15 messages and refresh it")
+ *   3. BROADCAST PACING — typing presence ~2s/word + a random 1-5min
+ *                         gap between target groups
+ *   4. DISK GUARD       — free-space check BEFORE every download,
+ *                         cache swept after sends ("before downloading
+ *                         take note of file size available space … once
+ *                         a download is done everything needs to be
+ *                         cleared")
+ *   5. GROUP ARCHIVE    — .search/.find over stored group messages +
+ *                         .links over every invite link ever seen
+ * ══════════════════════════════════════════════════════════════ */
+
+/* ── 1. DM BLACKOUT ──
+ * Every private chat is dropped BEFORE any processing: no read receipt,
+ * no AI, no commands, no media. The bot lives ONLY in the searcher
+ * group. Outgoing admin notifications are unaffected — this gates
+ * INBOUND only. Set DM_BLACKOUT=0 in env to restore the old DM service. */
+const DM_BLACKOUT = (process.env.DM_BLACKOUT || '1') !== '0';
+
+/* ── 2. CONVERSATION MEMORY ── */
+const CONVO_MEM_MAX = 15;
+const CONVO_FILE = path.join(__dirname, 'data', 'convo-memory.json');
+const groupConvo = new Map();      /* chatJid -> [{who:'user'|'bot', text, ts}] */
+let convoFlushBusy = false;
+(function loadConvo(){
+  try {
+    const j = JSON.parse(fs.readFileSync(CONVO_FILE, 'utf8')) || {};
+    for (const [k, v] of Object.entries(j)) groupConvo.set(k, Array.isArray(v) ? v.slice(-CONVO_MEM_MAX) : []);
+  } catch (e) { /* first boot */ }
+})();
+function convoRemember(chatJid, who, text){
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t || !chatJid) return;
+  if (!groupConvo.has(chatJid)) groupConvo.set(chatJid, []);
+  const arr = groupConvo.get(chatJid);
+  const last = arr[arr.length - 1];
+  if (last && last.who === who && last.text === t) return;   /* echo dedup */
+  arr.push({ who, text: t.slice(0, 300), ts: Date.now() });
+  while (arr.length > CONVO_MEM_MAX) arr.shift();            /* refresh: oldest leaves */
+  if (!convoFlushBusy){
+    convoFlushBusy = true;
+    setTimeout(() => {
+      try {
+        const o = {};
+        for (const [k, v] of groupConvo) if (v.length) o[k] = v;
+        fs.mkdirSync(path.dirname(CONVO_FILE), { recursive: true });
+        fs.writeFileSync(CONVO_FILE, JSON.stringify(o));
+      } catch (e) {}
+      convoFlushBusy = false;
+    }, 3000).unref();
+  }
+}
+function convoLines(chatJid, n){
+  const arr = groupConvo.get(chatJid) || [];
+  return arr.slice(-(n || CONVO_MEM_MAX)).map(e => (e.who === 'bot' ? 'bot: ' : 'user: ') + e.text);
+}
+
+/* ── 3. BROADCAST PACING ── */
+const BROADCAST_GAP_MIN_MS = Math.max(15000, parseInt(process.env.BROADCAST_GAP_MIN_MS || '60000', 10));
+const BROADCAST_GAP_MAX_MS = Math.max(BROADCAST_GAP_MIN_MS, parseInt(process.env.BROADCAST_GAP_MAX_MS || '300000', 10));
+const TYPING_MS_PER_WORD   = Math.max(200, parseInt(process.env.TYPING_MS_PER_WORD || '2000', 10));
+async function humanTypeSend(jid, text, taskType){
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+  /* the boss: "2 seconds per word" — jittered ±20%, capped at 2min so a
+   * 100-word essay cannot hold the loop for 3+ minutes */
+  const typeMs = Math.min(120000, Math.round(words * TYPING_MS_PER_WORD * (0.8 + Math.random() * 0.4)));
+  try { if (sock && sock.sendPresenceUpdate && typeMs > 750) await sock.sendPresenceUpdate('composing', jid); } catch (e) {}
+  await sleepMs(typeMs);
+  try { if (sock && sock.sendPresenceUpdate) await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
+  await sendBuffer(jid, { text }, 3, 'slow', taskType || 'broadcast', false);
+}
+/* paced broadcast loop — runs in the BACKGROUND (the admin gets the
+ * immediate "queued" reply; each target gets typing + send, then a
+ * random 1-5min wait before the next group) */
+function pacedBroadcast(targets, text, taskType, onDone){
+  (async () => {
+    let sent = 0;
+    for (let i = 0; i < targets.length; i++){
+      const jid = targets[i];
+      try { await humanTypeSend(jid, text, taskType); sent++; noteBroadcast(jid); }
+      catch (e) { pushLog('warn', 'broadcast', jid + ': ' + e.message); }
+      if (i < targets.length - 1){
+        const gap = BROADCAST_GAP_MIN_MS + Math.floor(Math.random() * (BROADCAST_GAP_MAX_MS - BROADCAST_GAP_MIN_MS));
+        pushLog('info', 'broadcast', 'next target in ' + Math.round(gap / 60000) + 'min (human pacing)');
+        await sleepMs(gap);
+      }
+    }
+    if (onDone) try { onDone(sent); } catch (e) {}
+  })().catch(e => pushLog('error', 'broadcast', 'loop: ' + e.message));
+}
+
+/* ── 4. DISK GUARD (bot side — the scraper has its own) ── */
+const FREE_DISK_MIN_MB = Math.max(50, parseInt(process.env.FREE_DISK_MIN_MB || '300', 10));
+function diskFreeMB(dir){
+  try { const s = fs.statfsSync(dir || MEDIA_DIR); return (s.bavail * s.bsize) / (1024 * 1024); }
+  catch (e) { return null; }
+}
+async function diskGuardOrSweep(){
+  let free = diskFreeMB();
+  if (free === null || free >= FREE_DISK_MIN_MB) return { ok: true, freeMB: free };
+  try { const n = mediaSweep(); pushLog('warn', 'media', 'disk low (' + Math.round(free) + 'MB) — swept ' + n + ' file(s)'); } catch (e) {}
+  free = diskFreeMB();
+  if (free === null || free >= FREE_DISK_MIN_MB) return { ok: true, freeMB: free, swept: true };
+  return { ok: false, freeMB: free, error: 'disk low: ' + Math.round(free) + 'MB free < ' + FREE_DISK_MIN_MB + 'MB minimum' };
+}
+/* debounced post-send cleanup — media cache + scraper temp store */
+let botCleanupTimer = null;
+function botCleanupSoon(){
+  if (botCleanupTimer) return;
+  botCleanupTimer = setTimeout(() => {
+    botCleanupTimer = null;
+    try { mediaSweep(); } catch (e) {}
+    try { scraperCleanupSoon(); } catch (e) {}
+  }, 5000).unref();
+}
+
+/* ── 5. GROUP ARCHIVE + INVITE-LINK STORE ── */
+const LINK_ARCHIVE_FILE = path.join(__dirname, 'data', 'link-archive.json');
+const linkArchive = new Map();     /* code -> { code, text, from, chat, ts } */
+(function loadLinkArchive(){
+  try {
+    const j = JSON.parse(fs.readFileSync(LINK_ARCHIVE_FILE, 'utf8')) || {};
+    for (const [k, v] of Object.entries(j)) linkArchive.set(k, v);
+  } catch (e) { /* first boot */ }
+})();
+function linkArchiveRemember(code, text, senderJid, chatJid){
+  if (!code) return;
+  if (!linkArchive.has(code)) linkArchive.set(code, { code, text: String(text || '').slice(0, 200), from: senderJid || '', chat: chatJid || '', ts: Date.now() });
+  if (linkArchive.size > 500) linkArchive.delete(linkArchive.keys().next().value);
+  try {
+    fs.mkdirSync(path.dirname(LINK_ARCHIVE_FILE), { recursive: true });
+    fs.writeFileSync(LINK_ARCHIVE_FILE, JSON.stringify(Object.fromEntries(linkArchive), null, 1));
+  } catch (e) {}
+}
+function timeAgoShort(ts){
+  const m = Math.round((Date.now() - (ts || Date.now())) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + 'h ago';
+  return Math.floor(h / 24) + 'd ago';
+}
+/* .search <words> — the boss: "a person can search anything like group
+ * links, houses which might be posted, word search, search messages."
+ * Scores THIS group's stored messages by query-token hits, newest and
+ * best first; group-link queries also surface the saved invite links. */
+function searchGroupArchive(chatJid, query){
+  const q = String(query || '').toLowerCase().trim();
+  if (!q) return null;
+  const tokens = q.split(/\s+/).filter(w => w.length > 1);
+  if (!tokens.length) return null;
+  const d = learningData.get(chatJid);
+  const scored = [];
+  if (d && Array.isArray(d.messages)){
+    for (let i = d.messages.length - 1; i >= 0 && scored.length < 200; i--){
+      const msg = d.messages[i];
+      const textL = String(msg.text || '').toLowerCase();
+      if (!textL) continue;
+      let hits = 0;
+      for (const t of tokens) if (textL.includes(t)) hits++;
+      if (hits > 0) scored.push({ hits, text: msg.text, ts: msg.ts || 0, sender: msg.sender || '' });
+    }
+  }
+  scored.sort((a, b) => (b.hits - a.hits) || ((b.ts || 0) - (a.ts || 0)));
+  let out = '';
+  if (/link|group|join|invite/i.test(q)){
+    const links = [...linkArchive.values()].sort((a, b) => b.ts - a.ts).slice(0, 8);
+    if (links.length){
+      out += '🔗 Group links seen:\n' + links.map(l => '• https://chat.whatsapp.com/' + l.code + ' (' + timeAgoShort(l.ts) + ')').join('\n') + '\n\n';
+    }
+  }
+  if (scored.length){
+    out += '🔍 Best matches for "' + q + '":\n' + scored.slice(0, 8).map(s =>
+      '• "' + String(s.text).slice(0, 90) + '" — ' + timeAgoShort(s.ts)).join('\n');
+  } else if (!out){
+    return 'No match for "' + q + '" in what this group has posted. Try another word, or ".links" for group invite links.';
+  }
+  return out.trim();
+}
+function linksArchiveSummary(){
+  const links = [...linkArchive.values()].sort((a, b) => b.ts - a.ts).slice(0, 10);
+  if (!links.length) return 'No group links saved yet — post one here and I will store it.';
+  return '🔗 ' + links.length + ' group link(s) seen (newest first):\n\n' +
+    links.map(l => '• https://chat.whatsapp.com/' + l.code + '\n  (' + timeAgoShort(l.ts) + (l.text ? ' — "' + String(l.text).slice(0, 60) + '"' : '') + ')').join('\n');
+}
+
+/* v93.0 USER PRIORITY LANE — every member-facing media request goes
+ * through userQueueRun (priority: true) so a live ask is picked before
+ * any queued scheduled drop; MAX_ACTIVE=1 keeps the fetch itself
+ * strictly one-by-one. */
+function userQueueRun(chatJid, kind, query, fn){
+  return mediaQueue.run(chatJid, kind, query, fn, { priority: true });
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -2002,7 +2247,10 @@ function imageTooSmall(buf){
  * (gateMediaOpen() = RSS below MEM_GUARD_MB). In-flight downloads finish;
  * nothing new begins until the gate reopens. Music/video send phase rides
  * the slow lane (one Baileys URL fetch at a time) — already serialized. */
-const DL_CONCURRENCY = Math.max(1, parseInt(process.env.MEDIA_DL_CONCURRENCY || '2', 10));
+/* v93.0 ONE-BY-ONE — the boss: "all downloads and all callings are done
+ * one by one." DL_CONCURRENCY now defaults to 1: a single download in
+ * flight at a time (env MEDIA_DL_CONCURRENCY can widen it again). */
+const DL_CONCURRENCY = Math.max(1, parseInt(process.env.MEDIA_DL_CONCURRENCY || '1', 10));
 let dlActive = 0;
 const dlWaiters = [];
 function withDlSlot(fn){
@@ -2054,6 +2302,13 @@ async function downloadAndCheck(url, maxBytes = MEDIA_MAX_BYTES, expectType = 'i
   return withDlSlot(() => downloadAndCheckInner(url, maxBytes, expectType));
 }
 async function downloadAndCheckInner(url, maxBytes, expectType){
+  /* v93.0 DISK GUARD — the boss: "before downloading take note of file
+   * size available space so that you know what to do and what to not do."
+   * Below the floor the media cache is swept first; still below → refuse. */
+  {
+    const dg = await diskGuardOrSweep();
+    if (!dg.ok) throw new Error(dg.error);
+  }
   /* v92.9.42 SCRAPER-FIRST DELIVERY: the scraper downloads + byte-verifies
    * and PUSHES the file here. One verified buffer and the bot's own fetch
    * ladder never runs — zero logo risk, zero bot bandwidth. */
@@ -2473,7 +2728,7 @@ async function pickedHuntInner(chatJid, pick){
   } catch(e){}
   if (pick.kind === 'video'){
     /* ranked flow pinned to the picked site — one queued hunt */
-    const qr = await mediaQueue.run(chatJid, 'video', q + '|' + pick.site.name, async () => {
+    const qr = await userQueueRun(chatJid, 'video', q + '|' + pick.site.name, async () => {
       const ranked = await scraperVideoRanked(q, { site: pick.site.name, boostCat: cat });
       return { ok: ranked.length > 0, ranked };
     });
@@ -2487,7 +2742,7 @@ async function pickedHuntInner(chatJid, pick){
      * (never a random slot) */
     if (defSite){
       try { await sendBuffer(chatJid, { text: await t2(chatJid, 'Nothing on ' + pick.site.name + ' — trying ' + defSite.name + ' (default for your language)...') }, 2, 'slow', taskType, true); } catch(e){}
-      const qr2 = await mediaQueue.run(chatJid, 'video', q + '|' + defSite.name, async () => {
+      const qr2 = await userQueueRun(chatJid, 'video', q + '|' + defSite.name, async () => {
         const ranked = await scraperVideoRanked(q, { site: defSite.name, boostCat: cat });
         return { ok: ranked.length > 0, ranked };
       });
@@ -2499,7 +2754,7 @@ async function pickedHuntInner(chatJid, pick){
       }
     }
     /* both pinned hunts empty → the picked site's classic single-shot */
-    const r = await mediaQueue.run(chatJid, 'video', q + '|' + pick.site.name + '|v2', async () =>
+    const r = await userQueueRun(chatJid, 'video', q + '|' + pick.site.name + '|v2', async () =>
       scraperVideo(q, null, pick.site.name, cat));
     const rr = r.result;
     if (rr.ok){
@@ -2508,7 +2763,7 @@ async function pickedHuntInner(chatJid, pick){
       return true;
     }
     if (defSite){
-      const r2 = await mediaQueue.run(chatJid, 'video', q + '|' + defSite.name + '|v2', async () =>
+      const r2 = await userQueueRun(chatJid, 'video', q + '|' + defSite.name + '|v2', async () =>
         scraperVideo(q, null, defSite.name, cat));
       const rr2 = r2.result;
       if (rr2.ok){
@@ -2519,7 +2774,7 @@ async function pickedHuntInner(chatJid, pick){
     }
   } else {
     const isGif = pick.kind === 'gif';
-    const huntOne = (siteName) => mediaQueue.run(chatJid, isGif ? 'gif' : 'image', q + '|' + siteName, async () =>
+    const huntOne = (siteName) => userQueueRun(chatJid, isGif ? 'gif' : 'image', q + '|' + siteName, async () =>
       isGif ? scraperGif(q, pick.nsfw, siteName, cat) : scraperSearch(q, pick.nsfw, siteName, cat));
     const qr = await huntOne(pick.site.name);
     let r = qr.result;
@@ -2665,6 +2920,7 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
           { account, nsfw: opts.nsfw === true });
         Promise.resolve(sentP).then(() => {
           fs.unlink(selfPath, () => {});
+          botCleanupSoon();           /* v93.0: cache cleared after every download+send */
         }).catch(() => { /* send failed — keep for retry */ });
         return sentP;
       }
@@ -2692,7 +2948,11 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
   else if (isImage) content = { image:  { url: mediaUrl }, mimetype: mimetype || 'image/jpeg', caption };
   else              content = { document:{ url: mediaUrl }, mimetype: mimetype || 'application/octet-stream', caption, fileName: 'media' };
 
-  return sendBuffer(jid, content, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
+  const sentU = sendBuffer(jid, content, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
+  Promise.resolve(sentU).then(() => {
+    try { botCleanupSoon(); } catch (e) {}    /* v93.0: sweep cache after media leaves */
+  }).catch(() => {});
+  return sentU;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -2922,6 +3182,13 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
   const useSchool = opts && opts.account === 'school';
   /* v71.1: remap self-addressed sends to the LID jid (decrypt fix) */
   jid = selfLidRemap(jid, useSchool ? 'school' : 'groups');
+  /* v93.0 CONVERSATION MEMORY — the bot's own text replies enter the
+   * rolling 15-entry group memory (broadcasts and scheduler drops are
+   * skipped — the memory is for real conversation context). */
+  if (content && typeof content.text === 'string' && content.text
+      && typeof jid === 'string' && jid.endsWith('@g.us') && taskType !== 'broadcast' && taskType !== 'sched'){
+    try { convoRemember(jid, 'bot', content.text); } catch (e) {}
+  }
   /* ═══ v92.9.6 GROUP SEND GATE — blacklist + request-activation ═══
    * The boss: KCC Youth Fellowship / KCC Bubble Study must NEVER get
    * anything, and NO group gets anything until the boss activated it by
@@ -4412,11 +4679,14 @@ function loadLearningData(){
   try { if (fs.existsSync(LEARNING_DATA_FILE))
     Object.entries(JSON.parse(fs.readFileSync(LEARNING_DATA_FILE,'utf8'))).forEach(([k,v])=>learningData.set(k,v)); } catch(e){}
 }
-function recordGroupMessage(jid, text){
+function recordGroupMessage(jid, text, senderJid){
   if (!text) return;
   if (!learningData.has(jid)) learningData.set(jid,{ messages:[], wordCounts:{}, firstSeen:Date.now() });
   const d = learningData.get(jid);
-  d.messages.push({ text, ts:Date.now() });
+  d.messages.push({ text, ts:Date.now(), sender: senderJid || '' });
+  /* v93.0: capture group invite links posted in the group — feeds .links
+   * and .search (the boss's "auto-join + searchable links" archive) */
+  try { for (const c of extractInviteCodes(text)) linkArchiveRemember(c, text, senderJid, jid); } catch (e) {}
   if (d.messages.length > 400) d.messages.shift();
   for (const w of text.toLowerCase().split(/\s+/)){
     const c = w.replace(/[^a-z0-9]/g,'');
@@ -5712,7 +5982,7 @@ async function processDM(item){
 
   if (intent && intent.type === 'music'){
     try {
-      const qr = await mediaQueue.run(chatJid, 'music', intent.query, async () => musicDownload(intent.query, 'audio'));
+      const qr = await userQueueRun(chatJid, 'music', intent.query, async () => musicDownload(intent.query, 'audio'));
       const r = qr.result;
       if (!r.ok){ await sendBuffer(chatJid, { text:'Could not find "'+intent.query+'"' }, 2, 'slow', 'dmreply', true); return; }
       await sendBuffer(chatJid, { text:'Found '+r.title+'. Sending...' }, 2, 'slow', 'dmreply', true);
@@ -5756,7 +6026,7 @@ async function processDM(item){
           await sendBuffer(chatJid, { text:'⏳ You have used your 3 video requests for this hour — try again later.' }, 2, 'slow', 'dmreply', true);
           return;
         }
-        const qrv = await mediaQueue.run(chatJid, 'video', intent.query, async () =>
+        const qrv = await userQueueRun(chatJid, 'video', intent.query, async () =>
           scraperVideo(intent.query, null, defaultSitePin('video', false, { cat: localCat(senderJid, chatJid) }), localCat(senderJid, chatJid)));
         const rv = qrv.result;
         if (rv.ok){
@@ -5771,7 +6041,7 @@ async function processDM(item){
         }
       } else if (intent.type === 'gif'){
         const cnt = extractCountFromQuery(intent.query);
-        const qrg = await mediaQueue.run(chatJid, 'gif', cnt.query || intent.query, async () =>
+        const qrg = await userQueueRun(chatJid, 'gif', cnt.query || intent.query, async () =>
           scraperGif(cnt.query || intent.query, false, defaultSitePin('gif', false, { cat: localCat(senderJid, chatJid) }), localCat(senderJid, chatJid)));
         const r = qrg.result;
         if (r.ok && r.gifs.length){
@@ -5783,7 +6053,7 @@ async function processDM(item){
         }
       } else {
         const cnt = extractCountFromQuery(intent.query);
-        const qri = await mediaQueue.run(chatJid, 'image', cnt.query || intent.query, async () =>
+        const qri = await userQueueRun(chatJid, 'image', cnt.query || intent.query, async () =>
           scraperSearch(cnt.query || intent.query, false, defaultSitePin('image', false, { cat: localCat(senderJid, chatJid) }), localCat(senderJid, chatJid)));
         const r = qri.result;
         if (r.ok && r.images.length){
@@ -6274,18 +6544,18 @@ async function localizedHelpBlock(chatJid, lang){
  * the audios and songs". Only shown in groups the boss activated (and
  * whitelisted DMs); admins keep the full !help menu. */
 function groupHelpText(){
-  return '🤖 *MEDIA BOT — HOW TO USE*\n\n'
-    + 'Just *ASK* — no commands needed. Ask for a *video, gif, pic, pics, music, song* or *album songs* + the name:\n'
-    + '      e.g.  pics of mbira  ·  gifs of cats  ·  album songs of Jah Prayzah\n'
-    + '      or:  pic <name>  ·  gif <name>  ·  video <name>\n'
-    + '      music:  .play <song or album> mp3   (mp4 = video)\n\n'
-    + '⏭ *More results* — reply  next\n\n'
-    + '🌐 *Sources* — I pick from ALIVE sites (auto-tested) or these defaults:\n'
-    + '      🎬 videos: xvideos.com · xnxx.com · pornhub.com · xhamster.com\n'
-    + '      🖼 pics: qorno.com · fuq.com · tiava.com · lobstertube.com\n'
-    + '      🎞 gifs: xgroovy.com · fpo.xxx · leakimedia.com · xnxx.com gifs\n'
-    + '      all alive sources:  !sites   ·  pin one:  !site <name>\n\n'
-    + 'Downloads are free. One request at a time — I reply when your file is ready.';
+  return '🤖 *SEARCHER BOT — HOW TO USE*\n\n'
+    + '🔍 *Search this group* — everything posted here is searchable:\n'
+    + '      .search houses   ·   .search <any words>\n'
+    + '      .links — every group invite link I have seen\n\n'
+    + '🎵 *Music* —   .play <artist - song> mp3   (mp4 = video)\n'
+    + '🎬 *Videos* —  .play <name> mp4  ·  .nsfw.play <name>\n'
+    + '🖼 *Pics* —    .nsfw.see <name>      🎞 gifs: .nsfw.gif <name>\n'
+    + '⏭ *More* —    reply  next\n\n'
+    + '📡 *Auto drops* — pics/gifs/videos rotate through the sites hourly '
+    + '(one hour on, one hour off); music drops only on NEW releases, 3x a day.\n\n'
+    + '🌐 *Sources* — alive-tested sites; admin:  !sites  ·  !site <name>\n\n'
+    + 'One request at a time, downloads run one-by-one — I reply the moment your file is ready.';
 }
 
 /* ═══ v92.9.6b — the help a GROUP sees follows the group's language
@@ -7070,13 +7340,15 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       if (!eligible.length){ await reply('No eligible groups (announce-only ones are skipped).'); return; }
       const batch = eligible.slice(0, BROADCAST_BATCH_MAX);
       await reply('Broadcasting to ' + batch.length + '/' + eligible.length + ' groups (cap ' + BROADCAST_BATCH_MAX + '/run)...');
-      let sent=0;
-      for (const jid of batch){
-        try { await sendBuffer(jid, { text:m }, 3, 'slow', 'broadcast', false); sent++; noteBroadcast(jid); } catch(e){}
-      }
-      resetDailyStats(); dailyStats.broadcastsSent += sent;
-      const remaining = eligible.length - batch.length;
-      await reply('Queued ' + sent + '/' + eligible.length + (remaining > 0 ? ' — ' + remaining + ' left for the next run (rotation).' : ''));
+      /* v93.0 HUMAN PACING — the boss: "the broadcast takes a random minutes
+       * interval with the typing and word length interval like 2 seconds per
+       * word." Each target: typing presence ~2s/word (jittered) → send →
+       * random 1-5min gap. The loop runs in the background; this case
+       * returns immediately after the queued-notice. */
+      pacedBroadcast(batch, m, 'broadcast', (sent) => {
+        resetDailyStats(); dailyStats.broadcastsSent += sent;
+        try { adminReply(chatJid, 'Broadcast finished: ' + sent + '/' + batch.length + ' delivered.'); } catch (e) {}
+      });
       break;
     }
     case 'all': case 'bcdm': {
@@ -7087,8 +7359,12 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       const mode = cmd === 'all' ? 'all' : 'dms';
       const targets = pickBroadcastTargets(mode);
       if (!targets.length){ await reply('None.'); return; }
-      for (const jid of targets){ try { await sendBuffer(jid, { text:m }, 3, 'slow', 'broadcast', false); noteBroadcast(jid); } catch(e){} }
-      resetDailyStats(); dailyStats.broadcastsSent += targets.length;
+      /* v93.0: same human pacing as group broadcasts (typing ~2s/word,
+       * random 1-5min gaps) */
+      pacedBroadcast(targets, m, 'broadcast', (sent) => {
+        resetDailyStats(); dailyStats.broadcastsSent += sent;
+        try { adminReply(chatJid, 'Broadcast finished: ' + sent + '/' + targets.length + ' delivered.'); } catch (e) {}
+      });
       await reply('Queued ' + targets.length + ' (cap ' + BROADCAST_BATCH_MAX + '/run, rotation).');
       break;
     }
@@ -8369,7 +8645,7 @@ async function brainHandleGroup(chatJid, dec, opts){
     if (!chatterAllowed(chatJid)) return true;
     try {
       const recent = (opts && opts.recent && opts.recent.length)
-        ? opts.recent.slice(-6).map(function(r){ return '- ' + String(r).replace(/\s+/g,' ').slice(0,110); }).join('\n')
+        ? opts.recent.slice(-15).map(function(r){ return '- ' + String(r).replace(/\s+/g,' ').slice(0,110); }).join('\n')
         : '(no recent context)';
       const sys  = groupChatterSys();
       const ask  = 'Group: ' + (opts && opts.groupName || 'the group') + '\n' +
@@ -8409,7 +8685,7 @@ async function brainHandleGroup(chatJid, dec, opts){
     let acked = false;
     try {
       /* v90: queue + coalesce — same song asked twice shares one fetch */
-      const qr = await mediaQueue.run(chatJid, 'music', q, async () => musicDownload(q, 'audio'));
+      const qr = await userQueueRun(chatJid, 'music', q, async () => musicDownload(q, 'audio'));
       const r = qr.result;
       if (r.ok){
         await sendBuffer(chatJid, { text: await t2(chatJid, (qr.shared ? 'Already fetching that — ' : '') + r.title+' - sending...') }, 3, 'slow', 'group', true);
@@ -8430,7 +8706,7 @@ async function brainHandleGroup(chatJid, dec, opts){
   }
   if (dec.action === 'gif'){
     try {
-      const qr = await mediaQueue.run(chatJid, 'gif', q, async () =>
+      const qr = await userQueueRun(chatJid, 'gif', q, async () =>
         scraperGif(q, nsfw, null, localCat(senderJid, chatJid, opts && opts.lang)));
       const r = qr.result;
       if (r.ok && r.gifs.length){
@@ -8454,7 +8730,7 @@ async function brainHandleGroup(chatJid, dec, opts){
     }
     await sendBuffer(chatJid, { text:'🎬 Finding "' + q + '" — downloading, this takes a moment...' }, 3, 'slow', 'group', true);
     try {
-      const qr = await mediaQueue.run(chatJid, 'video', q, async () =>
+      const qr = await userQueueRun(chatJid, 'video', q, async () =>
         scraperVideo(q, null, null, localCat(senderJid, chatJid, opts && opts.lang)));
       const r = qr.result;
       if (r.ok){
@@ -8477,7 +8753,7 @@ async function brainHandleGroup(chatJid, dec, opts){
   }
   if (dec.action === 'media'){
     try {
-      const qr = await mediaQueue.run(chatJid, 'image', q, async () =>
+      const qr = await userQueueRun(chatJid, 'image', q, async () =>
         scraperSearch(q, nsfw, null, localCat(senderJid, chatJid, opts && opts.lang)));
       const r = qr.result;
       if (r.ok && r.images.length){
@@ -8517,6 +8793,18 @@ async function handleMessage(msg){
 
   const chatJid = msg.key?.remoteJid;
   if (!chatJid) return;
+  /* ═══ v93.0 DM BLACKOUT — the boss: "all dms are ignored no matter
+   * what." Every private chat dies HERE, before the flood gate, before
+   * any read receipt, any AI byte, any command. The bot only lives in
+   * the searcher group. Env DM_BLACKOUT=0 restores old DM service. ═══ */
+  if (DM_BLACKOUT && !chatJid.endsWith('@g.us')){
+    if (Date.now() - (global._dmBlackoutNoteAt || 0) > 600000){
+      global._dmBlackoutNoteAt = Date.now();
+      pushLog('info', 'access', 'DM ignored (blackout — boss rule) → ' + chatJid.replace(/\d+/g, '***'));
+    }
+    traceInbound(chatJid, chatJid, 'drop:dm-blackout', 'all DMs ignored (boss rule)');
+    return;
+  }
   /* v92.9.34 TEXT-BACKLOG STALE DROP — the last restart-storm amplifier.
    * After an OOM restart WhatsApp RE-DELIVERS every unacked message: the
    * media intents were already dropped (staleRedeliveryDrop, v92.9.10) but
@@ -8787,7 +9075,10 @@ async function handleMessage(msg){
   const chatType  = isGroup ? 'group' : 'dm';
 
   if (isGroup) discoverGroup(chatJid);
-  if (isGroup) recordGroupMessage(chatJid, text);
+  if (isGroup) recordGroupMessage(chatJid, text, senderJid);
+  /* v93.0 CONVERSATION MEMORY — every user message enters the rolling
+   * 15-entry group memory (the bot's own replies are stored in sendBuffer) */
+  if (isGroup && text) convoRemember(chatJid, 'user', text);
 
   recordReply(chatJid);
   noteInbound(chatJid);   /* v72.2: marks the chat warm — policy never gates its replies */
@@ -9275,6 +9566,28 @@ async function handleMessage(msg){
         });
         if (handled) return;
       }
+      /* ═══ v93.0 GROUP ARCHIVE SEARCH — .search / .find / .links ═══
+       * The boss: "a person can search anything like group links, houses
+       * which might be posted, word search, search messages." Searches the
+       * stored messages of THIS group + every saved invite link.
+       * Deterministic — runs before the brain, no AI needed. ═══ */
+      {
+        const _sm = /^([.!])(search|find|links|grouplinks)\b[ \t]*([\s\S]*)$/i.exec(String(text || '').trim());
+        if (_sm){
+          const _cmdName = _sm[2].toLowerCase();
+          if (_cmdName === 'links' || _cmdName === 'grouplinks'){
+            await sendBuffer(chatJid, { text: linksArchiveSummary() }, 3, 'slow', 'group', true);
+            return;
+          }
+          const _sq = _sm[3].trim().slice(0, 120);
+          if (!_sq){
+            await sendBuffer(chatJid, { text: '🔍 Usage: .search <word(s)>\nExample: .search houses\nAlso: .links — every group invite link I have seen.' }, 3, 'slow', 'group', true);
+            return;
+          }
+          await sendBuffer(chatJid, { text: searchGroupArchive(chatJid, _sq) }, 3, 'slow', 'group', true);
+          return;
+        }
+      }
       /* ═══ v92.9.7 !wiki — straight to Wikipedia, NEVER through the AI.
        * Same pre-brain determinism as the short commands: the lookup runs,
        * the summary goes out, the brain never sees the message. NSFW text
@@ -9307,12 +9620,12 @@ async function handleMessage(msg){
           const dec = await brain.aiDecide(gText, {
             mode:'group', senderName:pushName, isAdmin,
             groupName: getGroupName(chatJid) || 'main',
-            recent: recentGroupTexts(chatJid, 6),
+            recent: convoLines(chatJid, 15),     /* v93.0: full 15-turn user+bot memory */
             nsfwWindow: nsfwOpen,
             activated: !!groupOn          /* v92.9.8: boss-activated group? */
           });
           if (await brainHandleGroup(chatJid, dec, { isAdmin, nsfwWin: nsfwOpen, senderJid,
-              activated: !!groupOn, recent: recentGroupTexts(chatJid, 6),
+              activated: !!groupOn, recent: convoLines(chatJid, 15),
               senderName: pushName, groupName: getGroupName(chatJid) || 'main',
               gtext: gText,
               feats: accessCtl.getGroupFeatures(chatJid) })) return;
@@ -9380,7 +9693,7 @@ async function handleMessage(msg){
           try {
             /* v90: through the queue — two members asking the same song
              * share one fetch instead of double-sending */
-            const qr = await mediaQueue.run(chatJid, 'music', gIntent.query, async () => {
+            const qr = await userQueueRun(chatJid, 'music', gIntent.query, async () => {
               /* v88: online downloader chain (y2mate style) first — MP3 */
               return musicDownload(gIntent.query, 'audio');
             });
@@ -9398,7 +9711,7 @@ async function handleMessage(msg){
         }
         if (gIntent.type === 'gif'){
           const cnt = extractCountFromQuery(gIntent.query);
-          const qr = await mediaQueue.run(chatJid, 'gif', cnt.query || gIntent.query, async () =>
+          const qr = await userQueueRun(chatJid, 'gif', cnt.query || gIntent.query, async () =>
             scraperGif(cnt.query || gIntent.query, isNsfw,
               defaultSitePin('gif', isNsfw, { cat: localCat(senderJid, chatJid, gLang), lang: gLang, phone: senderJid || chatJid }),
               localCat(senderJid, chatJid, gLang)));
@@ -9433,7 +9746,7 @@ async function handleMessage(msg){
              * DEFAULT site, pinned — never a random slot */
             const gPin = defaultSitePin('video', isNsfw === true, { cat: gCat, lang: gLang, phone: senderJid || chatJid });
             await sendBuffer(chatJid, { text:'🎬 Finding the best "' + vq + '" — downloading, this takes a moment...' }, 3, 'slow', 'group', true);
-            const qr = await mediaQueue.run(chatJid, 'video', vq, async () => {
+            const qr = await userQueueRun(chatJid, 'video', vq, async () => {
               const ranked = await scraperVideoRanked(vq, { site: gPin, boostCat: gCat });
               return { ok: ranked.length > 0, ranked };
             });
@@ -9453,7 +9766,7 @@ async function handleMessage(msg){
               }
               /* every ranked candidate failed → fall through to the old chain */
             }
-            const r = await mediaQueue.run(chatJid, 'video', vq, async () =>
+            const r = await userQueueRun(chatJid, 'video', vq, async () =>
               scraperVideo(vq, null, gPin, gCat));
             const rr = r.result;
             if (rr.ok){
@@ -9472,7 +9785,7 @@ async function handleMessage(msg){
           }
         } else if (gIntent.type === 'image') {
           const cnt = extractCountFromQuery(gIntent.query);
-          const qr = await mediaQueue.run(chatJid, 'image', cnt.query || gIntent.query, async () =>
+          const qr = await userQueueRun(chatJid, 'image', cnt.query || gIntent.query, async () =>
             scraperSearch(cnt.query || gIntent.query, isNsfw,
               defaultSitePin('image', isNsfw, { cat: localCat(senderJid, chatJid, gLang), lang: gLang, phone: senderJid || chatJid }),
               localCat(senderJid, chatJid, gLang)));
@@ -10735,7 +11048,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
       /* v88: online downloader chain (y2mate style) first — MP3
        * v90: through the queue (DMs share the same concurrency cap)
        * v92.1: the search uses the ENGLISH query (multilingual DMs) */
-      const qr = await mediaQueue.run(chatJid, 'music', searchQ, async () => musicDownload(searchQ, 'audio'));
+      const qr = await userQueueRun(chatJid, 'music', searchQ, async () => musicDownload(searchQ, 'audio'));
       const r = qr.result;
       if (!r.ok){ await sendBuffer(chatJid, { text: await t2(chatJid, 'Could not find "' + intent.query + '"') }, 2, 'slow', 'dmreply', true); return; }
       await sendBuffer(chatJid, { text: await t2(chatJid, 'Found ' + r.title + '. Sending...') }, 2, 'slow', 'dmreply', true);
@@ -10751,7 +11064,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
     /* v92.1: the ranked flow — most relevant first, "next" walks the list.
      * v92.9.14: no user pin → the LANGUAGE DEFAULT site (never random). */
     const dmVidPin = prefer || defaultSitePin('video', detectNsfw(searchQ), { cat: localCat(senderJid, chatJid), lang: getChatLang(chatJid), phone: senderJid || chatJid });
-    const qr = await mediaQueue.run(chatJid, 'video', searchQ, async () => {
+    const qr = await userQueueRun(chatJid, 'video', searchQ, async () => {
       const ranked = await scraperVideoRanked(searchQ, { site: dmVidPin, boostCat: localCat(senderJid, chatJid) });
       return { ok: ranked.length > 0, ranked };
     });
@@ -10771,7 +11084,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
       }
       /* every ranked candidate failed → old single-shot chain */
     }
-    const rv = await mediaQueue.run(chatJid, 'video', searchQ, async () =>
+    const rv = await userQueueRun(chatJid, 'video', searchQ, async () =>
       scraperVideo(searchQ, null, dmVidPin, localCat(senderJid, chatJid)));
     const rvq = rv.result;
     if (rvq.ok){
@@ -10785,7 +11098,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
   }
   if (intent.type === 'gif'){
     const cnt = extractCountFromQuery(searchQ);
-    const qr = await mediaQueue.run(chatJid, 'gif', cnt.query || searchQ, async () =>
+    const qr = await userQueueRun(chatJid, 'gif', cnt.query || searchQ, async () =>
       scraperGif(cnt.query || searchQ, false,
         prefer || defaultSitePin('gif', false, { cat: localCat(senderJid, chatJid), lang: getChatLang(chatJid), phone: senderJid || chatJid }),
         localCat(senderJid, chatJid)));
@@ -10804,7 +11117,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
   }
   /* default: images — v91: MOST RELEVANT batch (up to 5) + "next" pagination */
   const cnt = extractCountFromQuery(intent.query);
-  const qr = await mediaQueue.run(chatJid, 'image', cnt.query || intent.query, async () =>
+  const qr = await userQueueRun(chatJid, 'image', cnt.query || intent.query, async () =>
     scraperSearch(cnt.query || searchQ, false,
       prefer || defaultSitePin('image', false, { cat: localCat(senderJid, chatJid), lang: getChatLang(chatJid), phone: senderJid || chatJid }),
       localCat(senderJid, chatJid)));

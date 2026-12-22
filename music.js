@@ -334,4 +334,24 @@ function init(logFn){
   return { providers: Object.keys(SEARCH_INSTANCES).length + COBALT_INSTANCES.length + 1 };
 }
 
-module.exports = { init, search, convert, getMusic, providerStats, MAX_BYTES };
+/* ═══ v93.0 NEW RELEASES — Audius trending feed for the music-drops
+ * scheduler. The boss: "music only drops on new song releases, randomly
+ * and rarely like 3x a day." music-drops.js polls this a few times a
+ * day and only sends a track it has NEVER sent before (the release gate
+ * lives there; this module just fetches candidates). ═══ */
+async function newReleases(limit = 12){
+  const H = await audiusHostGet();
+  const r = await http({ url: H + '/v1/tracks/trending',
+    params: { app_name: 'breadbot', limit: Math.min(30, Math.max(1, limit)) },
+    maxContentLength: 6 * 1024 * 1024 });
+  const arr = (r.data && r.data.data) || [];
+  return arr.filter(t => t && t.id).slice(0, limit).map(t => ({
+    id: t.id,
+    title: ((t.user && t.user.name) ? t.user.name + ' - ' : '') + (t.title || ''),
+    rawTitle: t.title || '',
+    playCount: t.play_count || 0,
+    duration: t.duration || 0
+  }));
+}
+
+module.exports = { init, search, convert, getMusic, newReleases, providerStats, MAX_BYTES };

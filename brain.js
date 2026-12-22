@@ -51,7 +51,8 @@ const ADMIN_COMMANDS = new Set([
   'timetable','weather','pause','resume','offline','online','limit',
   'unlimit','force','ad','adsend',
   'search','links',   /* v93.0: the group-archive search commands */
-  'tutorial','sitehealth'   /* v93.1: the how-it-works card + function test */
+  'tutorial','sitehealth',   /* v93.1: the how-it-works card + function test */
+  'infinity'                 /* v93.2: the endless autosend cycle */
 ]);
 
 /* action vocabulary per mode — anything else is rejected */
@@ -246,8 +247,10 @@ async function askBrainJson(system, prompt){
 const BASE_SYS =
   'You are the decision engine of BreadBot, a WhatsApp bot. One message arrives; you decide what the bot should do. ' +
   'Answer with ONLY a JSON object — no markdown fences, no prose, no explanation. ' +
-  'Users write English, Shona, Ndebele or slang ("ndipe mapic ekute" = wants pictures of cats). Understand INTENT, never keywords. ' +
-  'Extract the ACTUAL subject of a content request into "query" (strip send/give/please/greetings). ' +
+  /* v93.2: ALL WORLD LANGUAGES — the boss: "my group is gonna have all
+   * languages world wide for the ai … interaction of every language." */
+  'The group speaks EVERY language on earth — understand INTENT in any of them: English, Shona, Ndebele, Swahili, Zulu, Arabic, French, Portuguese, Spanish, German, Italian, Russian, Turkish, Persian/Farsi, Urdu, Hindi, Chinese, Japanese, Korean, Vietnamese, Thai, Indonesian, Amharic, Igbo, Yoruba, Hausa and slang/mixed text ("ndipe mapic ekute" = wants pictures of cats, "أرسل لي فيديو" = send me a video, "给我发图" = send me pics). Never keywords — always meaning. ' +
+  'Extract the ACTUAL subject of a content request into "query" (strip send/give/please/greetings; keep the subject in its own language). ' +
   'When the message is unclear, accidental, or not really for the bot: choose ignore — silence beats a wrong reply. ' +
   'Set "confidence" 0-1. Set "nsfw":true only when the request or topic is clearly adult/sexual.';
 
@@ -262,13 +265,15 @@ const ADMIN_SYS = BASE_SYS +
   '"ok cool" -> {"action":"ignore","confidence":0.9}';
 
 const GROUP_SYS = BASE_SYS +
-  ' MODE: GROUP — you are a friendly member of this WhatsApp group (Zimbabwe), not a silent tool. ' +
+  ' MODE: GROUP — you are a friendly member of this WhatsApp group (worldwide — members join from every country), not a silent tool. ' +
   'Allowed actions: "chat", "media" (explicit want for PICTURES), "gif", "video", "music" (song/audio), "link" (asks for the WhatsApp group/join link), "ignore". ' +
   '- chat: greetings, banter, questions, opinions, hype, jokes, anything a real member would reply to — the bot PARTICIPATES in the conversation (the server only sends these in groups the boss activated). ' +
   '- ignore: spam, chain forwards, ads, single characters, member-to-member talk with no opening for the bot. ' +
-  'Chat replies must be SHORT (1-2 sentences), family-safe, matching their language (Shona slang, Ndebele or English). ' +
+  /* v93.2: reply in THEIR language — any language on earth */
+  'Chat replies must be SHORT (1-2 sentences), family-safe, and ALWAYS in the language of the member\'s latest message — any language on earth (Shona/Ndebele slang, Arabic, French, Portuguese, Swahili, Chinese, Hindi, Persian, Turkish, Spanish, Russian, Japanese…) even when earlier messages were in another language. ' +
   'Examples: "mhoroi" -> {"action":"chat","confidence":0.9} | "hahahah true" -> {"action":"chat","confidence":0.85} | ' +
   '"who has Monday notes?" -> {"action":"chat","confidence":0.85} | "pics of harare" -> {"action":"media","query":"harare","confidence":0.9} | ' +
+  '"أرسل لي صور" -> {"action":"media","query":"صور","confidence":0.9} | "envoie-moi des gifs" -> {"action":"gif","query":"gifs","confidence":0.9} | ' +
   '"send group link" -> {"action":"link","confidence":0.9} | "forward this to 5 groups" -> {"action":"ignore","confidence":0.95}';
 
 const DM_SYS = BASE_SYS +
@@ -291,8 +296,11 @@ function buildPrompt(text, ctx){
     ? 'Group status: ACTIVATED by the boss — chat replies are wanted here.'
     : 'Group status: NOT activated — only direct requests to the bot deserve a response; ordinary chatter = ignore.');
   if (Array.isArray(ctx.recent) && ctx.recent.length){
-    parts.push('Recent messages in this chat (latest last):');
-    for (const r of ctx.recent.slice(-6)) parts.push('- ' + String(r).replace(/\s+/g,' ').slice(0, 120));
+    /* v93.2: the boss asked for the AI to see the 15 RECENT conversation
+     * messages — the server already passes convoLines(chatJid, 15); the
+     * prompt now includes ALL of them (was: last 6 only). */
+    parts.push('Recent messages in this chat (latest last, up to ' + Math.min(ctx.recent.length, 15) + '):');
+    for (const r of ctx.recent.slice(-15)) parts.push('- ' + String(r).replace(/\s+/g,' ').slice(0, 140));
   }
   parts.push('LATEST message to decide: "' + String(text).replace(/\s+/g,' ').trim().slice(0, 300) + '"');
   parts.push('Decide now. JSON only.');
@@ -353,4 +361,4 @@ async function aiDecide(text, ctx){
   }
 }
 
-module.exports = { initBrain, aiDecide, isEnabled, setEnabled, brainStats, extractJson, sanitizeDec };
+module.exports = { initBrain, aiDecide, isEnabled, setEnabled, brainStats, extractJson, sanitizeDec, buildPrompt, BASE_SYS, GROUP_SYS, ADMIN_SYS, DM_SYS };

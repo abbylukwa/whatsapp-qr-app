@@ -76,6 +76,131 @@
       {
         "text": "give me a nle challenger video",
         "ts": 1795199843581
+      },
+      {
+        "text": "memword 0 zzz0",
+        "ts": 1797976254160,
+        "sender": "26370000010@s.whatsapp.net"
+      },
+      {
+        "text": "memword 1 zzz1",
+        "ts": 1797976254515,
+        "sender": "26370000011@s.whatsapp.net"
+      },
+      {
+        "text": "memword 2 zzz2",
+        "ts": 1797976254869,
+        "sender": "26370000012@s.whatsapp.net"
+      },
+      {
+        "text": "memword 3 zzz3",
+        "ts": 1797976255222,
+        "sender": "26370000013@s.whatsapp.net"
+      },
+      {
+        "text": "memword 4 zzz4",
+        "ts": 1797976255575,
+        "sender": "26370000014@s.whatsapp.net"
+      },
+      {
+        "text": "memword 5 zzz5",
+        "ts": 1797976255929,
+        "sender": "26370000015@s.whatsapp.net"
+      },
+      {
+        "text": "memword 6 zzz6",
+        "ts": 1797976256282,
+        "sender": "26370000016@s.whatsapp.net"
+      },
+      {
+        "text": "memword 7 zzz7",
+        "ts": 1797976256635,
+        "sender": "26370000017@s.whatsapp.net"
+      },
+      {
+        "text": "memword 8 zzz8",
+        "ts": 1797976256988,
+        "sender": "26370000018@s.whatsapp.net"
+      },
+      {
+        "text": "memword 9 zzz9",
+        "ts": 1797976257342,
+        "sender": "26370000019@s.whatsapp.net"
+      },
+      {
+        "text": "memword 10 zzz10",
+        "ts": 1797976257694,
+        "sender": "263700000110@s.whatsapp.net"
+      },
+      {
+        "text": "memword 11 zzz11",
+        "ts": 1797976258047,
+        "sender": "263700000111@s.whatsapp.net"
+      },
+      {
+        "text": "memword 12 zzz12",
+        "ts": 1797976258399,
+        "sender": "263700000112@s.whatsapp.net"
+      },
+      {
+        "text": "memword 13 zzz13",
+        "ts": 1797976258752,
+        "sender": "263700000113@s.whatsapp.net"
+      },
+      {
+        "text": "memword 14 zzz14",
+        "ts": 1797976259104,
+        "sender": "263700000114@s.whatsapp.net"
+      },
+      {
+        "text": "memword 15 zzz15",
+        "ts": 1797976259456,
+        "sender": "263700000115@s.whatsapp.net"
+      },
+      {
+        "text": "memword 16 zzz16",
+        "ts": 1797976259809,
+        "sender": "263700000116@s.whatsapp.net"
+      },
+      {
+        "text": "memword 17 zzz17",
+        "ts": 1797976260161,
+        "sender": "263700000117@s.whatsapp.net"
+      },
+      {
+        "text": "memword 18 zzz18",
+        "ts": 1797976260514,
+        "sender": "263700000118@s.whatsapp.net"
+      },
+      {
+        "text": "memword 19 zzz19",
+        "ts": 1797976260866,
+        "sender": "263700000119@s.whatsapp.net"
+      },
+      {
+        "text": "!infinity off",
+        "ts": 1797976400433,
+        "sender": "263777627210@s.whatsapp.net"
+      },
+      {
+        "text": "hi there everyone",
+        "ts": 1797976501503,
+        "sender": "263777654321@s.whatsapp.net"
+      },
+      {
+        "text": "!help",
+        "ts": 1797976506008,
+        "sender": "263777627210@s.whatsapp.net"
+      },
+      {
+        "text": "join https://chat.whatsapp.com/V93TestInviteCode22x houses for rent in harare",
+        "ts": 1797976511013,
+        "sender": "263777654321@s.whatsapp.net"
+      },
+      {
+        "text": ".links",
+        "ts": 1797976512516,
+        "sender": "263777654321@s.whatsapp.net"
       }
     ],
     "wordCounts": {
@@ -93,7 +218,38 @@
       "give": 2,
       "challenger": 2,
       "video": 2,
-      "next": 1
+      "next": 1,
+      "memword": 20,
+      "zzz0": 1,
+      "zzz1": 1,
+      "zzz2": 1,
+      "zzz3": 1,
+      "zzz4": 1,
+      "zzz5": 1,
+      "zzz6": 1,
+      "zzz7": 1,
+      "zzz8": 1,
+      "zzz9": 1,
+      "zzz10": 1,
+      "zzz11": 1,
+      "zzz12": 1,
+      "zzz13": 1,
+      "zzz14": 1,
+      "zzz15": 1,
+      "zzz16": 1,
+      "zzz17": 1,
+      "zzz18": 1,
+      "zzz19": 1,
+      "infinity": 1,
+      "there": 1,
+      "everyone": 1,
+      "help": 1,
+      "join": 1,
+      "httpschatwhatsappcomv93testinvitecode22x": 1,
+      "houses": 1,
+      "rent": 1,
+      "harare": 1,
+      "links": 1
     },
     "firstSeen": 1795198362618
   }

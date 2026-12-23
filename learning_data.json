@@ -621,6 +621,16 @@
         "text": "pictures of beach",
         "ts": 1798032753498,
         "sender": "263700000901@s.whatsapp.net"
+      },
+      {
+        "text": "anyone online? testing detection",
+        "ts": 1798035981851,
+        "sender": "263777627210@s.whatsapp.net"
+      },
+      {
+        "text": "anyone online? testing detection",
+        "ts": 1798036109385,
+        "sender": "263777627210@s.whatsapp.net"
       }
     ],
     "wordCounts": {
@@ -685,7 +695,11 @@
       "gifs": 5,
       "danse": 5,
       "pictures": 7,
-      "beach": 7
+      "beach": 7,
+      "anyone": 2,
+      "online": 2,
+      "testing": 2,
+      "detection": 2
     },
     "firstSeen": 1795198362618
   }

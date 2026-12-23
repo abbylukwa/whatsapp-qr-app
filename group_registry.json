@@ -1,1 +1,12 @@
-{"120000000000001@g.us":{"subject":"Movies","size":2,"announce":false,"botAdmin":false,"participants":[]}}
+[
+  [
+    "120000000000001@g.us",
+    {
+      "subject": "Main Loadtest",
+      "size": 100,
+      "announce": false,
+      "botAdmin": true,
+      "participants": []
+    }
+  ]
+]

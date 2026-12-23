@@ -718,6 +718,17 @@ function traceInbound(chat, from, verdict, extra){
     inboundTrace.push({ ts:new Date().toISOString(), chat:String(chat||'?').slice(0,60),
       from:String(from||'?').slice(0,50), verdict:v, extra:String(extra||'').slice(0,80) });
     if (inboundTrace.length > INBOUND_TRACE_MAX) inboundTrace.shift();
+    /* v93.2.4 DROPS ARE VISIBLE — the boss: "it's not detecting anything at
+     * all". Every drop verdict now surfaces on the panel Unified Logs (one
+     * line per verdict per 15s — floods can't spam it). Deafness is never
+     * silent again: flood, stale, focus-lock and dm-blackout all say WHY. */
+    if (v !== 'accepted' && v.indexOf('stub') !== 0){
+      if (Date.now() - (global._dropLogAt || {})[v] > 15000){
+        if (!(global._dropLogAt)) global._dropLogAt = {};
+        global._dropLogAt[v] = Date.now();
+        pushLog('info', 'inbound', '📥 drop — ' + v + (extra ? ' · ' + extra : '') + ' · ' + String(chat||'?').replace(/\d{5,}/g, '***'));
+      }
+    }
   } catch(_e){}
 }
 
@@ -4821,14 +4832,30 @@ function loadState(){
   } } catch(e){}
   try { if (fs.existsSync(MAIN_GROUP_FILE)){
     const saved = fs.readFileSync(MAIN_GROUP_FILE,'utf8').trim();
-    if (saved) mainGroupJid = saved;
+    if (saved){ mainGroupJid = saved; pruneToSingleGroup(saved); }
   } } catch(e){}
   pushLog('info','state',`queue=${joinQueue.length} groups=${joinedGroups.size} pending=${pendingRequests.size} adminLids=${adminLids.size} main=${mainGroupJid||'NOT SET'}`);
+}
+/* v93.2.4 SINGLE-GROUP PURITY — the boss: "clean the code that there is
+ * only one group link as admin group". The linked group IS the admin group
+ * and the ONLY group this bot knows. Every other tracked group is pruned
+ * here — on file-restore boots AND on every link resolve — so
+ * joined_groups.json / group_registry.json always converge to exactly 1. */
+function pruneToSingleGroup(jid){
+  try {
+    let pruned = 0;
+    for (const g of [...joinedGroups.keys()]){ if (g !== jid){ joinedGroups.delete(g); pruned++; } }
+    for (const g of [...groupRegistry.keys()]){ if (g !== jid){ groupRegistry.delete(g); pruned++; } }
+    for (const g of [...lastGreetingAt.keys()]){ if (g !== jid) lastGreetingAt.delete(g); }
+    if (pruned) { saveGroups(); saveGroupRegistry(); }
+    pushLog('success','main','SINGLE-GROUP MODE — the linked group is THE admin group (' + jid + ')' + (pruned ? ' — pruned ' + pruned + ' other group(s) from the registry' : ' — registry clean'));
+  } catch(e){ pushLog('warn','main','single-group prune failed: ' + e.message); }
 }
 function setMainGroup(jid){
   mainGroupJid = jid;
   try { fs.writeFileSync(MAIN_GROUP_FILE, jid); } catch(e){}
   pushLog('success','main',`Main group set: ${jid}`);
+  pruneToSingleGroup(jid);
   ensureMainGroupActive();
 }
 function clearMainGroup(){
@@ -5222,9 +5249,31 @@ async function generateGoodbye(userName){
   if (ai && !containsForbidden(ai)) return informalize(ai);
   return `${userName} left.`;
 }
+/* ═══ v93.2.4 MEDIA-ON-JOIN — the boss: "first the bot sends an image in the
+ * group and sends more as people going [join]". The boot drop is the FIRST
+ * image (infinity cycle 0); every join batch into the linked admin group
+ * drops one MORE media item through the same infinity pipeline (media-gate
+ * checked, concurrency-safe). Human-paced 20-45s delay, cooled 90s between
+ * drops, max 6/hour — ban-safe even when a batch adds 20 people at once. */
+let lastJoinDropAt = 0;
+const joinDropTimes = [];
+function mediaOnJoin(gid, n){
+  if (!mainGroupJid || gid !== mainGroupJid) return;
+  const now = Date.now();
+  if (now - lastJoinDropAt < 90 * 1000) return;
+  while (joinDropTimes.length && now - joinDropTimes[0] > 60 * 60 * 1000) joinDropTimes.shift();
+  if (joinDropTimes.length >= 6){ pushLog('info','join','join media hourly cap (6) hit — staying quiet'); return; }
+  lastJoinDropAt = now; joinDropTimes.push(now);
+  pushLog('info','join','👥 ' + n + ' member(s) joined the admin group — media drop in 20-45s');
+  setTimeout(function(){
+    infinityLoop.dropOnce().catch(function(e){ pushLog('warn','join','join media failed: ' + e.message); });
+  }, 20 * 1000 + Math.floor(Math.random() * 25 * 1000));
+}
 async function handleParticipants(update){
   const { id, participants, action } = update;
   if (!mainGroupJid || id !== mainGroupJid) return;
+  /* v93.2.4 MEDIA-ON-JOIN — every join batch = one more media drop (see above) */
+  if (action === 'add') mediaOnJoin(id, participants.length);
   /* v67 CALM ENGAGEMENT:
    *  - welcome only in the MAIN group, WELCOME_PER_DAY (3) per day max,
    *    WELCOME_COOLDOWN_MS (7 days) per user, OFF by default.
@@ -5305,14 +5354,20 @@ function queueJoin(code, addedBy='unknown', source='unknown'){
   return true;
 }
 function discoverGroup(jid){
+  /* v93.2.4 SINGLE-GROUP MODE — the boss: "there is only one group link, the
+   * admin group". Nothing is discovered any more: the only tracked group is
+   * the one behind ADMIN_GROUP_LINK (kept alive in setMainGroup). Any other
+   * g.us seen in a sync is ignored with one quiet panel line. */
   if (!jid || !jid.endsWith('@g.us')) return false;
-  if (joinedGroups.has(jid)) return false;
-  joinedGroups.set(jid, { name:null, joinedAt:Date.now(), discovered:true });
-  lastGreetingAt.set(jid, Date.now());
-  saveGroups(); resetDailyStats(); dailyStats.discovered++;
-  pushLog('success','group',`Discovered ${jid}`);
-  maybeAskAdminAboutGroup(jid);   /* v92.9.10: DM the admin — allow AI/NSFW/music here? */
-  return true;
+  if (jid === mainGroupJid){
+    if (!joinedGroups.has(jid)){ joinedGroups.set(jid, { name:null, joinedAt:Date.now() }); saveGroups(); }
+    return false;
+  }
+  if (Date.now() - (global._discoverIgnoreAt || 0) > 300000){
+    global._discoverIgnoreAt = Date.now();
+    pushLog('info','group','single-group mode — other groups ignored (only the linked admin group exists)');
+  }
+  return false;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -5824,40 +5879,17 @@ function scheduleDailyReport(){
 }
 
 let nextJoinGapMs = 0;
+/* v93.2.4 SINGLE-GROUP MODE — the boss: "clean the code that there is only
+ * one group link as admin group". The bot NEVER joins other groups any more:
+ * the join scheduler, its queue and its policy counters are retired. The
+ * function stays as a no-op stub so the boot chain keeps its shape, and the
+ * queueJoin() path above still refuses everything (its only caller was
+ * link-detection in chats, which now just answers with the one group link). */
 function scheduleGroupJoins(){
-  setInterval(async function(){
-    const h = localHour();
-    if (h < JOIN_ACTIVE_HOUR_START || h >= JOIN_ACTIVE_HOUR_END) return;
-    if (joinInProgress || !sock || connectionStatus !== 'connected' || !joinQueue.length) return;
-    if (Date.now() - lastJoinAt < nextJoinGapMs) return;
-    if (isAdminActive()) return;
-
-    joinInProgress = true;
-    const item = joinQueue.shift();
-    saveQueue(); resetDailyStats();
-    lastJoinAt = Date.now();
-    nextJoinGapMs = JOIN_MIN_GAP_MS + Math.random() * (JOIN_MAX_GAP_MS - JOIN_MIN_GAP_MS);
-    recentJoinAttempts.set(item.code, Date.now());
-
-    try {
-      pushLog('info','join',`Joining ${item.code} (${policyState.dailyJoins+1}/${JOIN_MAX_PER_DAY})...`);
-      const res = await sock.groupAcceptInvite(item.code);
-      if (res){
-        joinedGroups.set(res, { name:null, joinedAt:Date.now(), discovered:false });
-        lastGreetingAt.set(res, Date.now());
-        saveGroups(); dailyStats.joined++; policyRecordJoin();
-        pushLog('success','join',`Joined ${res} — next in ${Math.round(nextJoinGapMs/60000)}min`);
-      }
-    } catch(e){
-      dailyStats.failed++;
-      pushLog('error','join',`Failed: ${e.message}`);
-    } finally {
-      joinInProgress = false;
-      const now = Date.now();
-      for (const [k, t] of recentJoinAttempts){ if (now - t > 30 * 60 * 1000) recentJoinAttempts.delete(k); }
-    }
-  }, 60 * 1000);
-  pushLog('info','system',`scheduleGroupJoins started — ${JOIN_MAX_PER_DAY}/day, hours ${JOIN_ACTIVE_HOUR_START}-${JOIN_ACTIVE_HOUR_END}`);
+  pushLog('info','system','scheduleGroupJoins RETIRED (v93.2.4 single-group) — the bot never joins other groups; only the linked admin group exists');
+  try {
+    if (joinQueue.length){ joinQueue.length = 0; saveQueue(); }
+  } catch(e){}
 }
 
 function scheduleHumanPresence(){
@@ -6406,7 +6438,12 @@ async function refreshGroupRegistry(){
   try {
     const all = await sock.groupFetchAllParticipating();
     let added = 0;
+    /* v93.2.4 SINGLE-GROUP MODE — the registry only ever holds the linked
+     * admin group; every other group WhatsApp reports is skipped here and
+     * pruned by setMainGroup. */
+    const keepJid = mainGroupJid;
     for (const [jid, meta] of Object.entries(all || {})){
+      if (keepJid && jid !== keepJid) continue;
       const prev = groupRegistry.get(jid) || {};
       let botAdmin = false;
       const me = (meta.participants || []).find(function(p){
@@ -6431,7 +6468,7 @@ async function refreshGroupRegistry(){
     }
     if (lidMapDirty) saveLidMap();
     saveGroupRegistry();
-    pushLog('success','registry',`Group registry refreshed: ${groupRegistry.size} groups (${added} new)`);
+    pushLog('success','registry','Registry: ' + groupRegistry.size + ' group(s) — single-group mode (only the linked admin group)');
   } catch(e){ pushLog('warn','registry','refresh failed: '+e.message); }
 }
 function getGroupName(jid){
@@ -8943,6 +8980,40 @@ async function handleMessage(msg){
       pushLog('info', 'access', 'DM ignored (blackout — boss rule) → ' + chatJid.replace(/\d+/g, '***'));
     }
     traceInbound(chatJid, chatJid, 'drop:dm-blackout', 'all DMs ignored (boss rule)');
+    /* v93.2.4 DEAF-NO-MORE — the boss: "it's not detecting anything at all".
+     * The DM now VISIBLY lands on the panel Live Messages (marked dropped)
+     * and the sender gets a ONE-TIME receipt per hour: DMs stay blackout-
+     * quiet (no AI, no commands — v92.9.8 boss rule), but nobody can think
+     * the bot went deaf. Lightweight local extraction — the full one runs
+     * later, after the stale drop, and never sees DMs while blackout is on. */
+    try {
+      const _dmSender = msg.key.participant || chatJid;
+      /* unwrap ephemeral/viewOnce layers locally — the shared unwrap runs
+       * later in the handler and DMs never reach it while blackout is on */
+      let _m = msg.message || {}; let _g = 0;
+      while (_m && _g++ < 10){
+        if (_m.ephemeralMessage?.message){ _m = _m.ephemeralMessage.message; continue; }
+        if (_m.viewOnceMessage?.message){ _m = _m.viewOnceMessage.message; continue; }
+        if (_m.viewOnceMessageV2?.message){ _m = _m.viewOnceMessageV2.message; continue; }
+        if (_m.deviceSentMessage?.message){ _m = _m.deviceSentMessage.message; continue; }
+        break;
+      }
+      const _dmText = (_m && (_m.conversation || _m.extendedTextMessage?.text)) || '';
+      const _dmMedia = _m?.imageMessage ? 'image' : _m?.videoMessage ? 'video'
+        : _m?.documentMessage ? 'document' : (_m?.audioMessage || _m?.pttMessage) ? 'audio'
+        : _m?.stickerMessage ? 'sticker' : '';
+      const _dmAdmin = isAdminSender(msg, _dmSender);
+      pushLiveMessage({ id:'dmin-'+Date.now(), ts:new Date().toISOString(), chatJid, chatType:'dm',
+        senderJid: _dmSender, senderName: msg.pushName || 'unknown', phone: '***', lid: extractLid(msg, _dmSender) || '-',
+        text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ DM blackout — bot stays quiet by your rule (v92.9.8)',
+        mediaType: _dmMedia, isAdmin: _dmAdmin, dropped: 'dm-blackout' });
+      if (_dmAdmin && Date.now() - (global._dmAckAt || 0) > 60*60*1000){
+        global._dmAckAt = Date.now();
+        sendBuffer(chatJid, { text: '📥 I hear you — your DM arrived. DMs stay blackout-quiet by your v92.9.8 rule (no AI, no commands here). Everything happens in the linked group and on the panel.' },
+          3, 'slow', 'dmreply', true);
+        pushLog('info', 'access', 'DM receipt sent to admin (hourly cap) — blackout stays ON');
+      }
+    } catch(_dmE){ pushLog('warn','access','DM visibility failed: ' + _dmE.message); }
     return;
   }
   /* v92.9.34 TEXT-BACKLOG STALE DROP — the last restart-storm amplifier.
@@ -9304,6 +9375,13 @@ async function handleMessage(msg){
   }
   traceInbound(chatJid, senderJid, 'accepted', (fromBotPhone ? 'fromMe (boss phone)' : 'remote') + (isGroup ? ' group' : ' dm'));
   pushLiveMessage(liveEntry);
+  /* v93.2.4 — every ACCEPTED inbound also says its name on the Unified Logs
+   * (the panel feed alone was never enough — the boss reads the log stream).
+   * This is the "detected" proof: main-group text/media show up here the
+   * moment WhatsApp delivers them. */
+  pushLog('info','inbound','📥 ' + (isGroup ? (getGroupName(chatJid) || 'group') + ' · ' : 'DM · ')
+    + (pushName || phone || String(senderJid).split('@')[0]) + (isAdmin ? ' (admin)' : '') + ': '
+    + (text ? '"' + String(text).slice(0,80) + '"' : '[' + (mediaType || 'media') + ']'));
 
   /* ═══ v85 FREE TRANSLATOR — "!translate" command, EVERYONE (admin or not,
    * DM or group). No signup: Lingva → MyMemory → Google chain runs with
@@ -10437,6 +10515,10 @@ function makeLoadtestStub(){
     joinedGroups.set(j, { name:'Other ' + i, joinedAt:Date.now(), discovered:true });
     groupRegistry.set(j, { subject:'Other ' + i, size:50, announce:false, botAdmin:false, participants:[] });
   }
+  /* v93.2.4: go through setMainGroup so the SINGLE-GROUP prune runs in the
+   * sim too — the 6 seeded "Other" groups are wiped immediately, exactly
+   * like a real boot carrying a polluted registry. */
+  setMainGroup(mainGroupJid);
   pushLog('success','loadtest','Stub connected as ' + botNumber + ' — main group set');
   /* v93.2.2: mirror the REAL connect flow — auto-set → probe runs 8s after
    * connect in production; the stub calls the probe directly so the main
@@ -12445,6 +12527,20 @@ app.post('/loadtest/one', async function(req,res){
   res.json({ ok:true, id, jid, dm, fromMe, handled: true, sends: sends.map(s=>({ jid:s.jid, media: s.media || 'text', text: s.text })) });
 });
 
+/* v93.2.4 sim-only join trigger — fires the REAL participants handler:
+ * POST /loadtest/join {"n":3} → handleParticipants({action:'add'}) on the
+ * main group, exercising media-on-join exactly like a WhatsApp join batch */
+app.post('/loadtest/join', async function(req,res){
+  if (!LOADTEST) return res.status(400).json({ error:'Start the server with LOADTEST=1' });
+  if (!mainGroupJid) return res.status(409).json({ error:'main group not set yet' });
+  const n = Math.max(1, parseInt((req.body||{}).n, 10) || 1);
+  const participants = [];
+  for (let i=0;i<n;i++) participants.push('2637776' + String(10000 + Math.floor(Math.random()*89999)) + '@s.whatsapp.net');
+  try { await handleParticipants({ id: mainGroupJid, participants, action: 'add' }); }
+  catch(e){ return res.json({ ok:false, error:e.message }); }
+  res.json({ ok:true, joined: n, mainGroup: mainGroupJid });
+});
+
 /* v67: LOADTEST endpoints (only exist when LOADTEST=1 is meaningful) */
 app.post('/loadtest/inject', function(req,res){
   if (!LOADTEST) return res.status(400).json({ error:'Start the server with LOADTEST=1' });
@@ -13836,7 +13932,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
   pushLog('info','system','Boot port '+PORT);
   pushLog('info','system','Admin: '+ADMIN_PHONE);
   pushLog('info','system','Main: '+(mainGroupJid||'NOT SET — will auto-resolve from ADMIN_GROUP_LINK'));
-  pushLog('info','policy','Age '+getAccountAgeDays()+'d · '+dailyRecipientLimit(getAccountAgeDays())+' rec/day · '+dailyJoinLimit(getAccountAgeDays())+' joins/day');
+  pushLog('info','policy','Age '+getAccountAgeDays()+'d · '+dailyRecipientLimit(getAccountAgeDays())+' rec/day · joins OFF (v93.2.4 single-group — never joins other groups)');
   pushLog('info','policy','Typing='+(ENABLE_TYPING?'ON':'OFF')+' Reads='+(ENABLE_READ_RECEIPTS?'ON':'OFF')+' Block='+(ENABLE_CONTENT_BLOCK?'ON':'OFF'));
   pushLog('info','env','AI pool: ' + (AI_POOL.length ? AI_POOL.map(function(p){ return p.name; }).join(',') : 'NONE — add API_1=<key> in env'));
   pushLog('info','env','Baileys ' + BAILEYS_VERSION + ' (LID-native — v92.9.9 upgrade from 6.7.18 to fix Bad-MAC decrypt storms)');

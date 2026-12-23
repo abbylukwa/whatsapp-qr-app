@@ -73,6 +73,33 @@ function nextQuery(kind){
     return q;
 }
 
+/* ── one kind's delivery: search → send one-by-one → item count ── */
+async function deliverKind(kind, q, jid){
+    let sent = 0;
+    if (kind === 'image'){
+        const r = await deps.searchImage(q, null);
+        const urls = ((r && r.images) || []).slice(0, PICS_PER_CYCLE);
+        for (const u of urls){
+            try { await deps.sendImage(jid, u, '♾ ' + q); sent++; }
+            catch (e) { log('warn', 'pic send failed: ' + e.message); }
+        }
+    } else if (kind === 'gif'){
+        const r = await deps.searchGif(q, null);
+        const urls = ((r && r.gifs) || []).slice(0, GIFS_PER_CYCLE);
+        for (const u of urls){
+            try { await deps.sendGif(jid, u, '♾ ' + q); sent++; }
+            catch (e) { log('warn', 'gif send failed: ' + e.message); }
+        }
+    } else {
+        const vid = await deps.searchVideo(q, null);
+        if (vid && vid.ok && vid.mediaUrl){
+            await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60));
+            sent++;
+        }
+    }
+    return sent;
+}
+
 /* ── one cycle: pick kind → pick query → search → send one-by-one ── */
 async function dropOnce(){
     if (!deps) return;
@@ -88,32 +115,23 @@ async function dropOnce(){
     const kind = KIND_CYCLE[state.cycleIdx % KIND_CYCLE.length];
     const q = nextQuery(kind);
     const t0 = Date.now();
-    let sent = 0;
+    let sent = 0, usedKind = kind, usedQ = q;
     try {
-        if (kind === 'image'){
-            const r = await deps.searchImage(q, null);
-            const urls = ((r && r.images) || []).slice(0, PICS_PER_CYCLE);
-            for (const u of urls){
-                try { await deps.sendImage(jid, u, '♾ ' + q); sent++; }
-                catch (e) { log('warn', 'pic send failed: ' + e.message); }
-            }
-        } else if (kind === 'gif'){
-            const r = await deps.searchGif(q, null);
-            const urls = ((r && r.gifs) || []).slice(0, GIFS_PER_CYCLE);
-            for (const u of urls){
-                try { await deps.sendGif(jid, u, '♾ ' + q); sent++; }
-                catch (e) { log('warn', 'gif send failed: ' + e.message); }
-            }
-        } else {
-            const vid = await deps.searchVideo(q, null);
-            if (vid && vid.ok && vid.mediaUrl){
-                await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60));
-                sent++;
-            }
+        sent = await deliverKind(kind, q, jid);
+        /* v93.2.2 EMPTY-POOL FALLBACK — the sim found gif slots starving
+         * (1 of N alive → every 3rd cycle dropped 0 and the stream broke).
+         * A kind whose search yields NOTHING is substituted by the NEXT
+         * kind's drop, so every cycle delivers something to the group. */
+        if (!sent){
+            const altKind = KIND_CYCLE[(state.cycleIdx + 1) % KIND_CYCLE.length];
+            const altQ = nextQuery(altKind);
+            log('warn', '[' + kind + '] "' + q + '" came back empty — substituting [' + altKind + '] "' + altQ + '"');
+            usedKind = altKind; usedQ = altQ;
+            sent = await deliverKind(altKind, altQ, jid);
         }
         state.totalDrops++;
-        state.lastDrop = { kind, query: q, sent, ts: Date.now(), ms: Date.now() - t0 };
-        log(sent ? 'success' : 'warn', 'cycle ' + state.cycleIdx + ' [' + kind + '] "' + q + '" → ' + sent + ' item(s) in ' + Math.round((Date.now() - t0) / 1000) + 's');
+        state.lastDrop = { kind: usedKind, query: usedQ, sent, ts: Date.now(), ms: Date.now() - t0 };
+        log(sent ? 'success' : 'warn', 'cycle ' + state.cycleIdx + ' [' + usedKind + '] "' + usedQ + '" → ' + sent + ' item(s) in ' + Math.round((Date.now() - t0) / 1000) + 's');
     } catch (e) {
         log('warn', 'cycle failed (' + kind + ' "' + q + '"): ' + e.message);
     } finally {

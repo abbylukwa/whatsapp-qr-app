@@ -4848,11 +4848,37 @@ function setMainGroup(jid){
   mainGroupJid = jid;
   try { fs.writeFileSync(MAIN_GROUP_FILE, jid); } catch(e){}
   pushLog('success','main',`Main group set: ${jid}`);
+  ensureMainGroupActive();
 }
 function clearMainGroup(){
   mainGroupJid = null;
   try { if (fs.existsSync(MAIN_GROUP_FILE)) fs.unlinkSync(MAIN_GROUP_FILE); } catch(e){}
   pushLog('warn','main','Main group cleared');
+}
+
+/* ══════════════════════════════════════════════════════════════
+ *  v93.2.2 AUTO-ACTIVATE THE MAIN GROUP — "it's not receiving messages"
+ *  Render's free disk is EPHEMERAL: every deploy wipes data/access-state.json,
+ *  the main group falls back to "born silent" (v92.9.6) and nothing replies
+ *  in the boss's own admin group. But the MAIN GROUP is not a stranger
+ *  group — it is joined from the boss's own saved invite link and 2FA
+ *  verified (link ↔ JID). So it re-activates ITSELF on every boot and
+ *  reconnect: replies work again and the infinity autosend gate opens.
+ *  OTHER groups stay born-silent until the boss acts — unchanged.
+ *  MAIN_GROUP_AUTO_ACTIVATE=0 restores the old behaviour.
+ * ══════════════════════════════════════════════════════════════ */
+function ensureMainGroupActive(){
+  if (!mainGroupJid || !mainGroupJid.endsWith('@g.us')) return false;
+  if ((process.env.MAIN_GROUP_AUTO_ACTIVATE || '1') === '0') return false;
+  if (accessCtl.isGroupActive(mainGroupJid)) return false;
+  try {
+    accessCtl.activateGroup(mainGroupJid, { by: 'auto-main', name: getGroupName(mainGroupJid) || 'main group' });
+    pushLog('success','main',`AUTO-ACTIVATED the main group (boss admin group) ${mainGroupJid} — replies + infinity autosend live (Render wipes access-state on deploys; it re-activates itself)`);
+    return true;
+  } catch(e){
+    pushLog('warn','main','auto-activate failed: ' + e.message);
+    return false;
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -4927,11 +4953,16 @@ async function probeMainGroup(){
   if (!mainGroupJid || !sock || connectionStatus !== 'connected') return;
   /* v66 FIX: this probe sent "Anyone online? 👋" on EVERY reconnect —
    * a repeated-greeting source the user complained about. Now max once/day. */
-  /* v92.9.6: and NEVER into a group the boss has not activated — an
-   * unactivated main group stays perfectly silent. */
+  /* v92.9.6: NEVER into a group the boss has not activated — an
+   * unactivated main group stays perfectly silent.
+   * v93.2.2: but the MAIN GROUP IS the boss's admin group — Render wipes
+   * access-state.json on every deploy, so instead of staying silent it
+   * re-activates itself here (other groups keep the born-silent rule). */
   if (!accessCtl.isGroupActive(mainGroupJid)){
-    pushLog('info','main','probe skipped — main group not activated by the boss');
-    return;
+    if (!ensureMainGroupActive()){
+      pushLog('info','main','probe skipped — main group not activated by the boss');
+      return;
+    }
   }
   const today = new Date().toISOString().slice(0,10);
   if (lastProbeDate === today) return;
@@ -10427,6 +10458,10 @@ function makeLoadtestStub(){
     groupRegistry.set(j, { subject:'Other ' + i, size:50, announce:false, botAdmin:false, participants:[] });
   }
   pushLog('success','loadtest','Stub connected as ' + botNumber + ' — main group set');
+  /* v93.2.2: mirror the REAL connect flow — auto-set → probe runs 8s after
+   * connect in production; the stub calls the probe directly so the main
+   * group auto-activation (and the boot probe) is exercised in LOADTEST. */
+  setTimeout(() => { probeMainGroup().catch(()=>{}); }, 2000);
 }
 
 /* ══════════════════════════════════════════════════════════════

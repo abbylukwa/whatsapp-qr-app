@@ -67,7 +67,7 @@ async function main(){
     env: Object.assign({}, process.env, {
       LOADTEST: '1', PORT: String(PORT), LOADTEST_PORT_JITTER: '0',
       SCRAPER_URL: 'http://localhost:3991', ADMIN_PHONE: ADMIN, AUTO_TRANSLATE: 'false',
-      INFINITY_ENABLED: '1', INFINITY_FIRST_DROP_SEC: '10', INFINITY_GAP_MINUTES: '1',
+      INFINITY_ENABLED: '1', INFINITY_PICS: '4', INFINITY_GIFS: '2', INFINITY_GAP_MINUTES: '6', INFINITY_FIRST_DROP_SEC: '10', INFINITY_GAP_MINUTES: '1',
       TUTORIAL_ON_BOOT: '0'                       /* keep the tutorial out of this test's window */
     }),
     stdio: ['ignore', 'pipe', 'pipe']
@@ -85,9 +85,11 @@ async function main(){
     ok('I0 · server booted (infinity ON, first drop +10s)', up);
     await sleep(2000);
 
-    /* I1: wait up to 180s for the first pics album to land */
+    /* I1: wait up to 360s for the first pics album to land — the drop rides
+     * the real scraper (my-links search budget ~40s) + the ONE-BY-ONE queue
+     * (12 sequential downloads with push-back), so minutes are normal pacing */
     let firstDropAt = null;
-    const deadline = Date.now() + 180000;
+    const deadline = Date.now() + 360000;
     while (Date.now() < deadline && !firstDropAt){
       await sleep(3000);
       const rec = await get('http://127.0.0.1:' + PORT + '/loadtest/observe');
@@ -120,12 +122,21 @@ async function main(){
     ok('I3a · !infinity off acknowledged in the group', offReply,
        out.split('\n').filter(l => /infinity/i.test(l)).slice(-2).join(' | '));
 
-    /* no new drop for 80s (the 60s gap tick would have fired a gif cycle) */
-    const mediaBefore = (await get('http://127.0.0.1:' + PORT + '/loadtest/observe')).sends
+    /* no new drop for 80s — but DRAIN the in-flight drop first: an album
+     * already delivering when !infinity off lands lands member-by-member
+     * over minutes; wait until the count is stable (3 quiet checks), then
+     * start the off-window. */
+    const countNow = async () => (await get('http://127.0.0.1:' + PORT + '/loadtest/observe')).sends
       .filter(s => s.media && s.jid === GRP_MAIN).length;
+    let quiet = 0, last = -1;
+    for (let i = 0; i < 20 && quiet < 3; i++){
+      await sleep(15000);
+      const n = await countNow();
+      if (n === last) quiet++; else { quiet = 0; last = n; }
+    }
+    const mediaBefore = await countNow();
     await sleep(80000);
-    const mediaAfter = (await get('http://127.0.0.1:' + PORT + '/loadtest/observe')).sends
-      .filter(s => s.media && s.jid === GRP_MAIN).length;
+    const mediaAfter = await countNow();
     ok('I3b · loop STOPPED — no new drop after !infinity off (' + mediaBefore + ' → ' + mediaAfter + ')',
        mediaAfter === mediaBefore, 'delta ' + (mediaAfter - mediaBefore));
 

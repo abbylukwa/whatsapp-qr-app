@@ -15,7 +15,6 @@
  *    8. twitter: own-links-only policy strips foreign URLs
  *    9. scraper client: real API surface (fetchVideo/fetchMusic…)
  *   10. videoScheduler: no hardcoded queries; recordRequest persists
- *   11. blender pipeline: CLI demo run produces valid .bpy files
  *  Exit code 0 = all pass. Run: node test-all.js [--quick]
  * ══════════════════════════════════════════════════════════════ */
 
@@ -614,30 +613,6 @@ async function main() {
     vs.recordRequest('user-abc'); vs.recordRequest('user-abc'); vs.recordRequest('user-abc');
     assert(vs.canRequest('user-abc') === false, 'per-user limit bypassed (v84.1 foot-gun)');
   });
-
-  /* ── 11. blender pipeline ──────────────────────────────── */
-  if (!QUICK) {
-    await test('blender pipeline: demo run generates valid .bpy', async () => {
-      const { execFileSync } = require('child_process');
-      const out = path.join(tmpBase, 'film');
-      execFileSync('python3', ['-m', 'blender_pipeline', 'demo', '--workdir', out],
-        { cwd: __dirname, timeout: 120000, stdio: 'pipe' });
-      const bpyDir = path.join(out, 'bpy');
-      const files = fs.readdirSync(bpyDir).filter(f => f.endsWith('.bpy'));
-      assert(files.length >= 8, `expected >=8 bpy files, got ${files.length}`);
-      assert(files.some(f => f.startsWith('90_film_assemble')), 'assemble bpy missing');
-      for (const f of files) {
-        const src = fs.readFileSync(path.join(bpyDir, f), 'utf8');
-        new Function('"use strict"; return; (' + 'function(){/*syntax*/})();')();
-        // real syntax check via python compile
-        execFileSync('python3', ['-c', `compile(open(${JSON.stringify(path.join(bpyDir, f))}).read(), ${JSON.stringify(f)}, 'exec')`],
-          { stdio: 'pipe' });
-      }
-      assert(fs.existsSync(path.join(out, 'subtitles.srt')), 'subtitles missing');
-      assert(fs.existsSync(path.join(out, 'alignment.json')), 'alignment missing');
-      assert(fs.existsSync(path.join(out, 'render.sh')), 'render.sh missing');
-    });
-  }
 
   /* ── report ────────────────────────────────────────────── */
   const passed = results.filter(r => r.ok).length;

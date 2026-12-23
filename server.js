@@ -1374,6 +1374,8 @@ const infinityLoop = require('./infinity-loop');
 infinityLoop.init({
   log: pushLog,
   targetGroup: () => mainGroupJid,
+  targetName: () => (typeof getGroupName === 'function' && mainGroupJid) ? (getGroupName(mainGroupJid) || null) : null,
+  mediaGateOpen: () => (typeof gateMediaOpen === 'function') ? gateMediaOpen() : true,   /* v93.2.3: cycles log the gate and stand down when closed */
   isActiveGroup: (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
     && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid)),
   searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
@@ -3993,27 +3995,6 @@ async function downloadToLocalMediaInner(mediaUrl, kind){
     return saved;
   } catch(e){ pushLog('warn','media','local copy failed (' + kind + '): ' + e.message); return null; }
 }
-/* ═══ v84.4 FILM LAST MILE — .bpy → (render on your PC/CI) → .mp4 → HERE ═══
- * Blender is NEVER on the Render box: the pipeline only PLANS (.bpy text).
- * render.sh turns that kit into out/final.mp4 on any Blender machine (or
- * the included GitHub Action). These helpers + routes below are the
- * missing last mile: upload the finished .mp4, then actually share it. */
-function filmsIndexPath(){ return path.join(__dirname, 'data', 'films.json'); }
-function loadFilmsIndex(){
-  try { const j = JSON.parse(fs.readFileSync(filmsIndexPath(), 'utf8')); return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {}; }
-  catch(e){ return {}; }
-}
-function saveFilmsIndex(idx){
-  try { const tmp = filmsIndexPath() + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(idx, null, 2)); fs.renameSync(tmp, filmsIndexPath()); } catch(e){}
-}
-function listFilmFiles(){
-  try {
-    return fs.readdirSync(MEDIA_DIR)
-      .filter(f => /_film_.*\.(mp4|webm|mov)$/i.test(f))
-      .map(f => { const st = fs.statSync(path.join(MEDIA_DIR, f)); return { file: f, size: st.size, mtime: st.mtimeMs }; })
-      .sort((a, b) => b.mtime - a.mtime);
-  } catch(e){ return []; }
-}
 /* v89 STORAGE-BASED CLEARING — the boss: the cache must not just wait
  * 24h; when media storage fills up to the cap (default 300MB) EVERYTHING
  * is cleared immediately (300–400MB zone). Age rule still applies under
@@ -4050,7 +4031,7 @@ function mediaSweep(){
 }
 setInterval(mediaSweep, 5 * 60 * 1000).unref();     /* v92.9.4: every 5min (was 15) */
 function guessMediaKind(file){
-  const m = /_(video|audio|music|image|gif|prompt|script|blender|scene|film)_/.exec(file);
+  const m = /_(video|audio|music|image|gif)_/.exec(file);
   if (m) return m[1] === 'music' ? 'audio' : m[1];
   return /\.(mp4|webm|mov)$/i.test(file) ? 'video' : /\.(mp3|m4a|ogg|wav|aac)$/i.test(file) ? 'audio'
        : /\.(jpe?g|png|webp|gif)$/i.test(file) ? 'image' : 'file';
@@ -4622,7 +4603,7 @@ async function nsfwRoleplay(userName, text){
   /* v70: same persona + safety rails as the normal DM chat — she stays
    * in character, replies with ONE short message, never leaks her
    * location and never agrees to meet. */
-  const sys = 'You are ' + AI_FULL + ', a real 23-year-old girl living in Harare CBD, Zimbabwe. NSFW roleplay — flirty, seductive, teasing, in her own voice. '
+  const sys = 'You are ' + AI_FULL + ', a real 23-year-old girl living in Harare CBD, Zimbabwe. NSFW roleplay — flirty, seductive, teasing. '
     + 'STRICT: reply with the MESSAGE TEXT ONLY (one message, 1-2 sentences, casual Shona/English mix). No prefaces, no quoting, no stage directions. '
     + 'SAFETY even here: never share your exact location or address, never agree to meet up or meet anywhere, never promise to send personal pictures or money. '
     + 'If uncomfortable, stay silent. Never mention AI.';
@@ -4969,7 +4950,25 @@ async function probeMainGroup(){
   lastProbeDate = today;
   try {
     /* v92.9.17: focus lock — the probe must not wake a stranger group */
-    if (!focusLock.isAllowedJid(mainGroupJid)){ pushLog('info', 'focus', 'probe skipped — main group not whitelisted'); return; }
+    /* v93.2.3 WHITELIST RACE FIX — the boss's live log: "probe skipped —
+     * main group not whitelisted" at 15:04:06, then "GROUP 2FA ✓" at
+     * 15:04:09 — the probe fired 3s BEFORE the focus lock resolved the
+     * invite link ↔ JID. The probe now WAITS for the whitelist (30s)
+     * instead of skipping forever; the boot probe always lands. */
+    if (!focusLock.isAllowedJid(mainGroupJid)){
+      let resolved = false;
+      for (let i = 0; i < 10; i++){
+        if (i === 0) pushLog('info', 'focus', 'probe waiting for the focus whitelist to resolve the main group (2FA link ↔ JID)…');
+        await new Promise(r => setTimeout(r, 3000));
+        if (!sock || connectionStatus !== 'connected') return;
+        if (focusLock.isAllowedJid(mainGroupJid)){ resolved = true; break; }
+      }
+      if (!resolved){
+        pushLog('info', 'focus', 'probe skipped — main group not whitelisted after 30s');
+        return;
+      }
+      pushLog('success', 'focus', 'whitelist resolved — boot probe proceeds');
+    }
     const sent = await sock.sendMessage(mainGroupJid, { text: 'Anyone online? 👋' });
     if (sent?.key?.id) markBotSent(sent.key.id);
     pushLog('success','main',`Probe sent to ${mainGroupJid}`);
@@ -6762,7 +6761,7 @@ const COMMAND_LIST = `🤖 BreadBot — WHAT WORKS
   !status — health + AI · !pause / !resume · !cleantemp
   !mediastats — what was sent where
 
-Everything else (scheduler, ads, broadcasts, films, study tools…):
+Everything else (scheduler, ads, broadcasts…):
   !fullhelp — the complete menu`;
 
 /* v92.9.9: the old full menu survives as !fullhelp — nothing was deleted,
@@ -6816,7 +6815,6 @@ VIDEO DROPS (v72)
 MESSAGING (cap ${BROADCAST_BATCH_MAX}/run, rotation)
 !broadcast <msg> / !bcgroup <msg> / !bcdm <msg> / !all <msg>
 !ad <title> | <body> | <cta> — build the ad · !bcad — send it
-!film [n] — list rendered films · send #n into this chat
 !send <jid> <msg>
 
 GROUP MANAGEMENT (main group only)
@@ -7276,24 +7274,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     case 'cleantemp': {
       try { await axios.post(SCRAPER_URL + '/cleanup', {}, { timeout: 15000 }); await reply('🧹 Scraper temp cleaned — storage freed.'); }
       catch(e){ await reply('Cleanup failed: ' + e.message); }
-      break;
-    }
-    case 'film': {
-      /* ═══ v84.4 FILM LAST MILE — share a rendered film from WhatsApp ═══
-       * !film         → list the films sitting in the media cache
-       * !film <n>     → send film #n into THIS chat as video bytes
-       * (the films arrive here from the panel's Film Last Mile card —
-       *  rendered out/final.mp4 from your PC or the GitHub Action) ═══ */
-      const films = listFilmFiles();
-      if (!films.length){ await reply('No films in the media cache. Render the .bpy kit with bash render.sh (your PC or the GitHub Action), then upload out/final.mp4 via the panel Film Last Mile card.'); break; }
-      const pick = parseInt(args[1], 10);
-      if (!pick || pick < 1 || pick > films.length){
-        await reply('🎬 Films in cache:' + films.map((f, i) => '\n' + (i + 1) + '. ' + f.file.replace(/^\d{14}_film_/, '').replace(/\.(mp4|webm|mov)$/i, '') + ' (' + (f.size / 1048576).toFixed(1) + 'MB)').join('') + '\n\nSend one here: !film <number>');
-        break;
-      }
-      const f = films[pick - 1];
-      await reply('🎬 Sending film ' + pick + '/' + films.length + ' (' + (f.size / 1048576).toFixed(1) + 'MB)…');
-      await sendMediaUrl(chatJid, mediaFileUrl(null, f.file), { kind:'video', mimetype:'video/mp4', caption: '🎬 ' + f.file.replace(/^\d{14}_film_/, '').replace(/\.(mp4|webm|mov)$/i, '') });
       break;
     }
     case 'pause': botPaused = true; await reply('Paused.'); break;
@@ -10616,8 +10596,19 @@ const GATE_TEXT = {
   cap: Math.max(6, parseInt(process.env.GATE_TEXT_BURST || '24', 10)),
   refillMs: Math.max(100, parseInt(process.env.GATE_TEXT_REFILL_MS || '333', 10))
 };
-const MEM_GUARD_MB    = Math.max(300, parseInt(process.env.MEM_GUARD_MB || '400', 10));
-const MEM_CRITICAL_MB = Math.max(MEM_GUARD_MB, parseInt(process.env.MEM_CRITICAL_MB || '445', 10));
+/* v93.2.3 GATE FIX — the boss's live log: "RSS 402MB ≥ 400MB — media gate
+ * CLOSED until back under 370MB" at BOOT+87s, right after a fresh QR pair.
+ * A QR-pair sync on the 512MB box parks RSS at ~400MB (Baileys session +
+ * native buffers) — with the old 400/370 tiers the media gate latched shut
+ * FOREVER: the infinity loop never downloaded a single file ("it didn't
+ * even start downloading"). The REAL abort risk is the V8 HEAP (exit 134 =
+ * SIGABRT at --max-old-space-size=320), and GC can actually free heap —
+ * unlike native RSS. So the media gate is now HEAP-AWARE (closes on heap
+ * growth, reopens after GC) and the RSS tiers moved above the QR-sync
+ * baseline. Verified live numbers: boot heap 224MB / RSS 402MB. */
+const MEM_GUARD_MB    = Math.max(300, parseInt(process.env.MEM_GUARD_MB || '440', 10));
+const MEM_CRITICAL_MB = Math.max(MEM_GUARD_MB, parseInt(process.env.MEM_CRITICAL_MB || '475', 10));
+const HEAP_GATE_MB    = Math.max(0, parseInt(process.env.HEAP_GATE_MB || '230', 10));   /* 0 = RSS-only */
 const gateState = {
   mediaTokens: GATE_MEDIA.cap, mediaLast: Date.now(),
   textTokens: GATE_TEXT.cap, textLast: Date.now(),
@@ -10674,7 +10665,7 @@ function aiShedded(){ return cmdsPerSec() > 6; }        /* 12/s flood → brain 
  * with an intact session. A 30-second blip instead of a murder.
  * MEMORY_RECYCLE=0 disables. Never during pairing (QR) or the first 3 min
  * of a boot (let auth + self-test settle first). */
-const MEM_RECYCLE_MB = Math.max(MEM_CRITICAL_MB, parseInt(process.env.MEM_RECYCLE_MB || '465', 10));
+const MEM_RECYCLE_MB = Math.max(MEM_CRITICAL_MB, parseInt(process.env.MEM_RECYCLE_MB || '490', 10));
 /* v92.9.43 TIER-0 HEAP GUARD — Render's "error 134" emails = V8 SIGABRT
  * ('Allocation failed — JavaScript heap out of memory'), NOT a kernel kill.
  * With --max-old-space-size=320 V8 aborts the instant the JS HEAP hits 320MB —
@@ -10710,6 +10701,7 @@ function gracefulRecycle(mb, kind){
 function memGuardTick(){
   const mu = process.memoryUsage();
   const rssMB = Math.round(mu.rss / 1048576);
+  const heapMB = Math.round(mu.heapUsed / 1048576);   /* v93.2.3: the heap drives the media gate — see the GATE FIX note above */
   /* tier 0 — v92.9.43 HEAP guard (fires FIRST: V8 aborts at heap 320MB while
    * RSS is still ~350-420MB, so the RSS tiers below never got a say) */
   if ((process.env.MEMORY_RECYCLE || '') !== '0' && HEAP_RECYCLE_MB > 0 && process.uptime() * 1000 > MEM_BOOT_GRACE_MS && !recycling){
@@ -10738,15 +10730,20 @@ function memGuardTick(){
   }
   if (rssMB >= MEM_CRITICAL_MB && !gateState.memCritical){
     gateState.memCritical = true; gateState.memHigh = true;
-    pushLog('error', 'memguard', rssMB + 'MB ≥ ' + MEM_CRITICAL_MB + 'MB — media gate CLOSED, conversational AI shed, caches cleared');
+    pushLog('error', 'memguard', 'RSS ' + rssMB + 'MB ≥ ' + MEM_CRITICAL_MB + 'MB — media gate CLOSED, conversational AI shed, caches cleared');
     try { lastSearchByChat.clear(); } catch(e){}
     try { if (typeof global.gc === 'function') global.gc(); } catch(e){}
-  } else if (rssMB >= MEM_GUARD_MB && !gateState.memHigh){
+  } else if ((rssMB >= MEM_GUARD_MB || (HEAP_GATE_MB > 0 && heapMB >= HEAP_GATE_MB)) && !gateState.memHigh){
     gateState.memHigh = true;
-    pushLog('warn', 'memguard', rssMB + 'MB ≥ ' + MEM_GUARD_MB + 'MB — media gate CLOSED until back under 370MB');
-  } else if (rssMB < MEM_GUARD_MB - 30 && gateState.memHigh && rssMB < MEM_CRITICAL_MB - 35){
-    gateState.memHigh = false; gateState.memCritical = false;
-    pushLog('success', 'memguard', rssMB + 'MB — memory recovered, media gate reopened');
+    pushLog('warn', 'memguard', 'RSS ' + rssMB + 'MB / heap ' + heapMB + 'MB — media gate CLOSED (heap ≥ ' + HEAP_GATE_MB + 'MB or RSS ≥ ' + MEM_GUARD_MB + 'MB) until heap < ' + Math.max(0, HEAP_GATE_MB - 30) + 'MB and RSS < ' + (MEM_GUARD_MB - 30) + 'MB — downloads pause, text keeps flowing');
+  } else {
+    /* v93.2.3 reopen: heap lane only applies when the heap gate is enabled
+     * (HEAP_GATE_MB=0 = RSS-only — never block reopen on it) */
+    const heapOk = HEAP_GATE_MB > 0 ? heapMB < HEAP_GATE_MB - 30 : true;
+    if (heapOk && rssMB < MEM_GUARD_MB - 30 && gateState.memHigh && rssMB < MEM_CRITICAL_MB - 35){
+      gateState.memHigh = false; gateState.memCritical = false;
+      pushLog('success', 'memguard', 'RSS ' + rssMB + 'MB / heap ' + heapMB + 'MB — memory recovered, media gate reopened (downloads resume)');
+    }
   }
 }
 setInterval(memGuardTick, Math.max(2000, parseInt(process.env.MEM_TICK_MS || '5000', 10)));
@@ -11307,7 +11304,7 @@ async function serveDmCommand(chatJid, senderJid, msg, text, pushName, phone, is
  * on the owner: anyone with the URL can reach QR + env + session
  * backup routes, so keep the Render URL private. WhatsApp delivery is
  * unaffected — self-hosted media still goes out as raw bytes.
- * (escHtml stays — /admin/generate-prompt escapes through it.) */
+ * (escHtml stays.) */
 function escHtml(s){ return String(s || '').replace(/[&<>"']/g, function(c){ return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
 app.get('/healthz', function(req, res){ res.json({ ok: true, uptime: Math.round(process.uptime()), ts: new Date().toISOString() }); });
 /* ═══ v92.9.37 INBOUND TRACE ENDPOINT — the boss: "look thru out any
@@ -11577,20 +11574,8 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 <div id="mediaCache" style="font-size:11px;line-height:1.8;max-height:260px;overflow-y:auto">click Refresh…</div>
 <div id="loginVerify" style="font-size:11px;line-height:1.7;max-height:220px;overflow-y:auto;margin-top:6px;color:#8b949e"></div>
 </div>
-<div class="card"><h2>🎬 Blender Preview — see & hear the scene</h2>
-<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">Type a topic → get a <b>VIEW preview</b> (deterministic mock layout of the exact scene), the <b>real .bpy Blender script</b> of that scene, and a <b>HEAR preview</b> (real Edge-TTS narration). The mock image is an approximate layout — the .bpy is what Blender actually renders.</div>
-<input id="bpTopic" placeholder="scene topic — e.g. water cycle for kids" style="width:100%;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:8px;font-family:monospace;margin-bottom:6px">
-<button class="primary" onclick="renderBlenderPreview()">🖼 View preview</button> <button onclick="hearBlenderPreview()">🔊 Hear preview</button> <button onclick="renderBlenderMp4()">🎬 MP4 preview</button>
-<div id="bpOut" style="font-size:11px;line-height:1.7;margin-top:8px;color:#8b949e">pick a topic and press View preview…</div>
-</div>
-<div class="card"><h2>🎥 Film Last Mile — .bpy → .mp4 → share it</h2>
-<div style="font-size:11px;color:#8b949e;line-height:1.6;margin-bottom:6px">The bot <b>plans</b> the film (.bpy kit) but Blender is NOT on this server. Run <code>bash render.sh</code> on your PC (or the included GitHub Action) → it renders the frames, mixes the <b>narration at its exact beats</b> and burns the subtitles into <code>out/final.mp4</code>. Upload that .mp4 here, then share it: <b>📲 WhatsApp</b> = video bytes to your main group, <b>▶️ YouTube</b> = real Studio upload, <b>🐦 Twitter</b> = tweet with the media attached. Films live 24h in the cache — share soon.</div>
-<div style="margin-bottom:6px"><input id="filmFile" type="file" accept=".mp4,.webm,.mov,video/mp4" style="font-size:11px;color:#c9d1d9"> <button class="primary" onclick="uploadFilm()">⬆️ Upload film</button> <button onclick="loadFilms()">🔄 Refresh</button></div>
-<div id="filmList" style="font-size:11px;line-height:1.9;max-height:260px;overflow-y:auto">click Refresh…</div>
-<div id="filmOut" style="font-size:11px;line-height:1.7;margin-top:6px;color:#8b949e"></div>
-</div>
 <div class="card"><h2>🔗 Pipeline Link Check — recheck ALL the links</h2>
-<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">Generates one of everything (prompt file, blender view + script, audio, media index, scraper health) then <b>fetches every link back over real HTTP</b> and verifies status 200 + content-type + real bytes. Run this before blaming a slot — it tells you exactly which link is off and why.</div>
+<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">Generates one of everything (media index, scraper health) then <b>fetches every link back over real HTTP</b> and verifies status 200 + content-type + real bytes. Run this before blaming a slot — it tells you exactly which link is off and why.</div>
 <button class="primary" onclick="runLinkCheck()">🔗 Check all links</button> <button onclick="runLinkCheck(1)" style="font-size:10px">⚡ quick (skip TTS)</button>
 <div id="lcOut" style="font-size:11px;line-height:1.7;margin-top:8px;max-height:260px;overflow-y:auto;color:#8b949e">press Check all links…</div>
 </div>
@@ -11626,7 +11611,7 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 </div></div>
 
 <!-- ═══════════════════════════════════════════════════════════════
-     ADDED CARDS — Blender/Render/YouTube Pipeline, Twitter Independence,
+     ADDED CARDS — Twitter Independence,
      API Key Allocation, Deep Research, Verification Engine
      These MODIFY the existing interface, not replace it.
      ═══════════════════════════════════════════════════════════════ -->
@@ -11660,38 +11645,10 @@ Assign 2-20 API keys. <b style="color:#d29922">60% must go to video_pipeline</b>
 <div class="row"><span>Paid keys</span><span class="val" id="akPaid">9</span></div>
 </div>
 <div style="font-size:10px;color:#8b949e;margin-top:6px">
-<b>Free (no key needed):</b> Edge-TTS, Piper TTS, SheepIt, FreeToUse music, Blender bpy, moviepy<br>
+<b>Free (no key needed):</b> FreeToUse music<br>
 <b>Needs key:</b> OpenAI (research/script gen), Google Search, YouTube OAuth, Twitter session, WhatsApp session, Proxy
 </div>
 <div style="margin-top:8px"><button onclick="runCrapTest('apikeys')" style="font-size:10px">🧪 Test API Keys</button></div>
-</div>
-
-<div class="card"><h2>🎬 Blender → Render → Share Pipeline (the REAL chain)</h2>
-<div style="font-size:11px;line-height:1.65;color:#8b949e">
-<b>Stage 1 — Plan (this server):</b> AI brain / knowledge dossier turns topic + grade into the film plan and emits the .bpy kit (panel button below or <code>python3 -m blender_pipeline all</code>).<br>
-<b>Stage 2 — Render (your PC or the GitHub Action — never this server, no Blender here):</b> <code>bash render.sh</code> runs Blender headless per object → GLBs → film assemble → frames → ffmpeg.<br>
-<b>Stage 3 — Mux (fixed in v84.4):</b> narration mp3s are mixed at their EXACT narration-beat offsets, subtitles burned in → <code>out/final.mp4</code>.<br>
-<b>Stage 4 — Upload (Film Last Mile card below):</b> drop final.mp4 into the bot (24h media cache).<br>
-<b>Stage 5 — Share:</b> WhatsApp video bytes · YouTube Studio upload · Tweet with media. Facebook stays text-only — stated, not faked.
-</div>
-<div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:11px">
-<span style="color:#58a6ff">Research</span><span style="color:#8b949e">→</span>
-<span style="color:#58a6ff">Script (bpy)</span><span style="color:#8b949e">→</span>
-<span style="color:#58a6ff">Model 3D</span><span style="color:#8b949e">→</span>
-<span style="color:#58a6ff">Render</span><span style="color:#8b949e">→</span>
-<span style="color:#3fb950">Verify</span><span style="color:#8b949e">→</span>
-<span style="color:#58a6ff">TTS+Music</span><span style="color:#8b949e">→</span>
-<span style="color:#58a6ff">Composite</span><span style="color:#8b949e">→</span>
-<span style="color:#f85149">Upload YT</span>
-</div>
-<div style="margin-top:8px">
-<div class="row"><span>Render engine</span><span class="val">EEVEE (fast) / Cycles (realistic)</span></div>
-<div class="row"><span>Where rendering runs</span><span class="val" style="color:#d29922">Your PC or GitHub Actions (NOT this server)</span></div>
-<div class="row"><span>Voice</span><span class="val" style="color:#3fb950">Edge-TTS (FREE, keyless)</span></div>
-<div class="row"><span>Mux v84.4</span><span class="val" style="color:#3fb950">narration at exact beats + burned subtitles</span></div>
-<div class="row"><span>Share</span><span class="val" style="color:#3fb950">WhatsApp bytes · YT Studio · Tweet+media</span></div>
-</div>
-<div style="margin-top:8px"><button onclick="runCrapTest('video')" style="font-size:10px">🧪 Test Video Pipeline</button></div>
 </div>
 
 <div class="card"><h2>🔍 Deep Research Engine</h2>
@@ -11701,8 +11658,7 @@ Before ANY video is created, the AI does deep research:<br>
 <b>2.</b> Image search for real reference photos of the object<br>
 <b>3.</b> Dimension/spec extraction — actual real-world measurements<br>
 <b>4.</b> Physics verification — "Is this depiction physically possible?"<br>
-<b>5.</b> Confidence scoring (0-1) — won't proceed below 0.5<br>
-<b>6.</b> All Blender lesson templates cached in <code>data/lesson_cache/</code>
+<b>5.</b> Confidence scoring (0-1) — won't proceed below 0.5
 </div>
 <div style="margin-top:8px;display:flex;gap:6px">
 <input id="drTopic" placeholder="e.g. how RAMs work" style="flex:1;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px;font-family:inherit;font-size:12px">
@@ -11757,12 +11713,8 @@ Runs <b>REAL</b> checks — not fake/simulated. Actually pings services, validat
 <div class="card"><h2>💰 All Free — No Cash Needed</h2>
 <div style="font-size:11px;line-height:1.65;color:#8b949e">
 Everything runs unofficially or for free:<br>
-<b>Voice:</b> Edge-TTS (free unlimited, 40+ languages) • Piper (free local) • gTTS (free)<br>
-<b>Render:</b> SheepIt (free, earn points by contributing CPU) • Blender headless on your machine<br>
 <b>Music:</b> FreeToUse.com • Bensound.com (royalty-free, no copyright)<br>
 <b>Upload:</b> YouTube Data API v3 (6 uploads/day free quota)<br>
-<b>3D:</b> Blender bpy Python API (free open source)<br>
-<b>Composite:</b> moviepy (free Python library)<br>
 <b>Research:</b> arXiv (free)<br>
 <b>Bot:</b> Puppeteer + stealth (free) • Baileys (free)<br>
 <b>Deploy:</b> Render.com free tier (512MB, 750hrs/mo) or your own machine
@@ -11826,50 +11778,6 @@ Select a site from your links, enter a search query, view results. Navigate with
 <button onclick="browserTestRemaining()" style="font-size:10px">⏭ Test Remaining Sites</button>
 <span id="brProgress" style="font-size:10px;color:#8b949e"></span>
 </div>
-</div>
-
-<div class="card"><h2>🧠 AI Prompt System — Perfect Blender Prompts</h2>
-<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">
-The AI lists <b>EVERYTHING</b> it needs at each step: objects, materials, camera angles, lighting, dimensions, shapes, textures. This creates the <b>perfect Blender file</b> with zero ambiguity.
-</div>
-<div style="font-size:11px;line-height:1.65;color:#c9d1d9;margin-bottom:6px">
-<b>Step 1:</b> Research topic → list every object needed (e.g. "2 humans, 3 test tubes, 1 vase, 1 table")<br>
-<b>Step 2:</b> For each object, list ALL properties: diameter, smoothness, age, shape, material, color, texture<br>
-<b>Step 3:</b> Camera angles (establishing shot → close-up → tracking → reveal)<br>
-<b>Step 4:</b> Lighting setup (key, fill, rim, ambient + color temp)<br>
-<b>Step 5:</b> Animation paths (object movement, camera movement, timing)<br>
-<b>Step 6:</b> Generate Blender Python script with exact bpy calls<br>
-<b>Step 7:</b> 5-point verification (physics, movement, dimensions, cinematic, audio)
-</div>
-<div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;align-items:center">
-<input id="aiPromptTopic" placeholder="e.g. water cycle for kids" style="flex:1;min-width:150px;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px;font-size:12px">
-<button class="primary" onclick="generatePerfectPrompt()">🧠 Generate Perfect Prompt</button>
-</div>
-<div id="aiPromptResult" style="font-size:11px;line-height:1.7;max-height:300px;overflow-y:auto;color:#c9d1d9;background:#0d1117;border-radius:6px;padding:8px"></div>
-</div>
-
-<div class="card"><h2>🔊 Audio Pipeline — Perfect Explanatory Audio</h2>
-<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">
-Generates <b>perfect explanatory audio</b> for every video. The AI writes a narration script that matches the visual content precisely, then generates natural speech. No matter how long the video, the audio is perfectly timed and synced.
-</div>
-<div style="font-size:11px;line-height:1.65;color:#c9d1d9;margin-bottom:6px">
-<b>1.</b> Analyze video content → write narration script matching each scene<br>
-<b>2.</b> Edge-TTS (FREE unlimited) generates natural voice<br>
-<b>3.</b> Fallback: Piper TTS (local, offline) for custom voices<br>
-<b>4.</b> Auto-sync: audio duration matches video duration precisely<br>
-<b>5.</b> Background music at 15% volume (royalty-free from FreeToUse)
-</div>
-<div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;align-items:center">
-<input id="audioTopic" placeholder="video topic or script" style="flex:1;min-width:150px;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px;font-size:12px">
-<select id="audioVoice" style="background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px;font-size:12px">
-<option value="en-US-AriaNeural">Aria (Female, US)</option>
-<option value="en-US-GuyNeural">Guy (Male, US)</option>
-<option value="en-GB-SoniaNeural">Sonia (Female, UK)</option>
-<option value="en-AU-NatashaNeural">Natasha (Female, AU)</option>
-</select>
-<button class="primary" onclick="generateAudio()">🔊 Generate Audio</button>
-</div>
-<div id="audioResult" style="font-size:11px;line-height:1.7;max-height:200px;overflow-y:auto;color:#8b949e"></div>
 </div>
 
 <div class="card"><h2>💬 Erotic Comment Selector</h2>
@@ -12120,21 +12028,13 @@ function browserPrev(){if(brResults.length&&brIdx>0){brIdx--;renderBrowserResult
 async function browserTestAllSites(){if(brTesting)return;brTesting=true;brTested=0;var sel=$('brSite');var q=$('brQuery').value.trim();if(!q){$('brQuery').value='test';q='test';}var total=sel.options.length-1;brTotal=total;$('brProgress').textContent='0/'+total+' tested';for(var i=1;i<sel.options.length;i++){sel.selectedIndex=i;await browserSearch();await new Promise(function(r){setTimeout(r,2000);});brTested++;$('brProgress').textContent=brTested+'/'+total+' tested';}brTesting=false;$('brProgress').textContent='Done! '+brTested+'/'+total+' sites tested';}
 async function browserTestRemaining(){if(brTesting)return;brTesting=true;var sel=$('brSite');var q=$('brQuery').value.trim()||'test';var start=sel.selectedIndex>0?sel.selectedIndex+1:1;var total=sel.options.length-1;brTotal=total;$('brProgress').textContent=(start-1)+'/'+total+' done';for(var i=start;i<sel.options.length;i++){sel.selectedIndex=i;await browserSearch();await new Promise(function(r){setTimeout(r,2000);});$('brProgress').textContent=i+'/'+total+' tested';}brTesting=false;$('brProgress').textContent='All done!';}
 
-/* ═══ v82: AI Prompt System — Perfect Blender Prompts ═══ */
-async function generatePerfectPrompt(){var topic=$('aiPromptTopic').value.trim();var r=$('aiPromptResult');if(!topic){r.innerHTML='<span style="color:#d29922">Enter a topic first.</span>';return;}r.innerHTML='<span style="color:#d29922">Generating perfect prompt for "'+esc(topic)+'"…</span>';try{var res=await fetch('/admin/generate-prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:topic})});var d=await res.json();if(d.ok){r.innerHTML='<b style="color:#3fb950">Perfect Prompt Generated</b><br><br>'+(d.html||esc(d.prompt||'Generated'))+(d.fileUrl?'<br><br><a href="'+esc(d.fileUrl)+'" target="_blank" style="color:#58a6ff">open prompt file ↗</a>':'')+(d.note?'<br><span style="color:#8b949e;font-size:10px">'+esc(d.note)+'</span>':'');}else{r.innerHTML='<span style="color:#f85149">Error: '+esc(d.error||'failed')+'</span>';}}catch(e){r.innerHTML='<span style="color:#f85149">Error: '+esc(e.message)+'</span>';}}
 
 /* ═══ v82: Audio Pipeline ═══ */
-async function generateAudio(){var topic=$('audioTopic').value.trim();var voice=$('audioVoice').value;var r=$('audioResult');if(!topic){r.innerHTML='<span style="color:#d29922">Enter a topic or script.</span>';return;}r.innerHTML='<span style="color:#d29922">Generating audio for "'+esc(topic)+'" with '+esc(voice)+'…</span>';try{var res=await fetch('/admin/generate-audio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:topic,voice:voice})});var d=await res.json();if(d.ok){r.innerHTML='<span style="color:#3fb950">✅ Audio generated (real Edge-TTS)</span><br>Duration: ~'+esc(d.duration||'?')+'s · Voice: '+esc(d.voice||voice)+(d.bytes?' · '+Math.round(d.bytes/1024)+'KB':'')+'<br>'+(d.audioUrl?'<audio src="'+esc(d.audioUrl)+'" controls style="width:100%;margin-top:6px"></audio><br><a href="'+esc(d.audioUrl)+'" download style="color:#58a6ff;font-size:11px">open audio file ↗</a>':'')+(d.scriptUrl?' <a href="'+esc(d.scriptUrl)+'" target="_blank" style="color:#58a6ff;font-size:11px">script .txt ↗</a>':'')+(d.script?'<br><br><span style="color:#8b949e">Script:<br>'+esc(d.script)+'</span>':'');}else{r.innerHTML='<span style="color:#f85149">❌ Audio NOT generated — '+esc(d.error||'unknown error')+'</span>'+(d.script?'<br><br><span style="color:#8b949e">Script (still ready):<br>'+esc(d.script)+'</span>':'');}}catch(e){r.innerHTML='<span style="color:#f85149">Error: '+esc(e.message)+'</span>';}}
 
 /* ═══ v82: Erotic Comment Style ═══ */
 var eroticStyle='excited';
 async function loadMediaCache(){var b=$('mediaCache');if(!b)return;b.innerHTML='<span style="color:#d29922">loading…</span>';try{var r=await api('media');if(!r.ok){b.innerHTML='<span style="color:#f85149">'+esc(r.error||'failed')+'</span>';return;}var st='<div style="margin-bottom:6px;color:'+(r.storageMB>=r.capMB*0.9?'#f85149':'#8b949e')+'">💾 Storage: <b>'+r.storageMB+'MB / '+r.capMB+'MB cap</b> — auto-clears EVERYTHING when full (v89 storage rule)</div>';if(!r.items.length){b.innerHTML=st+'<span style="color:#8b949e">Empty — run a Scraper Test or generate audio; your openable copies will appear here (kept 24h).</span>';return;}var h='';for(var i=0;i<r.items.length;i++){var m=r.items[i];h+='<div>🔗 <a href="'+esc(m.url)+'" target="_blank" style="color:#58a6ff">'+esc(m.file)+'</a> — '+esc(m.kind)+' · '+esc(m.sizeHuman)+' · '+esc(m.ageHours)+'h old</div>';}b.innerHTML=st+h;}catch(e){b.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
 async function mediaCleanup(){try{await api('media/cleanup','POST',{});loadMediaCache();}catch(e){}}
-async function renderBlenderPreview(){var t=$('bpTopic').value.trim()||'water cycle for kids';var o=$('bpOut');o.innerHTML='<span style="color:#d29922">Rendering view preview…</span>';try{var r=await api('blender/preview','POST',{topic:t});if(!r.ok){o.innerHTML='<span style="color:#f85149">❌ '+esc(r.error||'failed')+'</span>';return;}o.innerHTML='<img src="'+esc(r.previewUrl)+'" alt="scene preview" style="max-width:100%;border-radius:6px"><div style="margin-top:5px">Objects: '+esc((r.objects||[]).join(', '))+' · theme: '+esc(r.theme||'')+'</div><div><a href="'+esc(r.bpyUrl)+'" target="_blank" style="color:#58a6ff">open the real .bpy Blender script ↗</a> <a href="'+esc(r.previewUrl)+'" target="_blank" style="color:#58a6ff;margin-left:8px">full size ↗</a></div><div style="color:#8b949e">'+esc(r.note||'')+'</div>';}catch(e){o.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
-async function uploadFilm(){var inp=document.getElementById('filmFile');var o=document.getElementById('filmOut');var f=inp&&inp.files&&inp.files[0];if(!f){o.innerHTML='<span style="color:#d29922">Choose an .mp4 first.</span>';return;}o.innerHTML='<span style="color:#d29922">Uploading '+esc(f.name)+' ('+Math.round(f.size/1048576)+'MB)…</span>';try{var r=await fetch('/admin/film/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'video/mp4'},body:f});var d=await r.json();if(d.ok){o.innerHTML='<span style="color:#3fb950">✅ Film in the cache: '+esc(d.file)+' ('+Math.round(d.size/1048576)+'MB)</span>';loadFilms();}else{o.innerHTML='<span style="color:#f85149">❌ '+esc(d.error||'upload failed')+'</span>';}}catch(e){o.innerHTML='<span style="color:#f85149">Error: '+esc(e.message)+'</span>';}}
-async function loadFilms(){var el=document.getElementById('filmList');if(!el)return;try{var r=await api('film/list');var fs=r.films||[];el.innerHTML=fs.length?fs.map(function(x){return '<div style="border-top:1px solid #21262d;padding:4px 0"><b>'+esc(x.title)+'</b> · '+x.mb+'MB · '+x.ageHours+'h old'+(x.shared.whatsapp?' · <span style="color:#3fb950">WA ✓</span>':'')+(x.shared.youtube?' · <span style="color:#3fb950">YT ✓</span>':'')+(x.shared.twitter?' · <span style="color:#3fb950">TW ✓</span>':'')+'<br><a href="javascript:void(0)" data-share="whatsapp" data-file="'+esc(x.file)+'" style="color:#58a6ff">📲 WhatsApp</a> <a href="javascript:void(0)" data-share="youtube" data-file="'+esc(x.file)+'" style="color:#58a6ff">▶️ YouTube</a> <a href="javascript:void(0)" data-share="twitter" data-file="'+esc(x.file)+'" style="color:#58a6ff">🐦 Tweet</a> <a href="'+esc(x.url)+'" target="_blank" style="color:#8b949e">open ↗</a></div>';}).join(''):'<span style="color:#8b949e">No films in the cache — upload a rendered out/final.mp4.</span>';el.onclick=function(ev){var a=ev.target&&ev.target.closest?ev.target.closest('[data-share]'):null;if(a)shareFilm(a.getAttribute('data-file'),a.getAttribute('data-share'));};}catch(e){el.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
-async function shareFilm(file,target){var o=document.getElementById('filmOut');o.innerHTML='<span style="color:#d29922">Sharing '+esc(file)+' → '+esc(target)+'…</span>';try{var r=await api('film/share','POST',{file:file,targets:[target]});var res=(r.results&&r.results[0])||{};if(res.ok){o.innerHTML='<span style="color:#3fb950">✅ '+esc(res.detail||'shared')+'</span>';loadFilms();}else{o.innerHTML='<span style="color:#f85149">❌ '+esc(res.error||'failed')+'</span>';}}catch(e){o.innerHTML='<span style="color:#f85149">Error: '+esc(e.message)+'</span>';}}
-async function hearBlenderPreview(){var t=$('bpTopic').value.trim()||'water cycle for kids';var o=$('bpOut');o.innerHTML='<span style="color:#d29922">Building scene…</span>';try{var r=await api('blender/preview','POST',{topic:t});if(!r.ok){o.innerHTML='<span style="color:#f85149">❌ '+esc(r.error||'failed')+'</span>';return;}o.innerHTML='<span style="color:#d29922">Generating real narration (Edge-TTS)…</span>';var a=await api('generate-audio','POST',{topic:t,script:r.narration});if(a.ok){o.innerHTML='<span style="color:#3fb950">✅ Hear preview ready</span> · '+esc(a.voice||'')+'<br><audio src="'+esc(a.audioUrl)+'" controls preload="auto" style="width:100%;margin-top:6px"></audio><div style="color:#8b949e;margin-top:4px">Script: '+esc(r.narration||a.script||'')+'</div>';}else{o.innerHTML='<span style="color:#f85149">❌ TTS failed — '+esc(a.error||'unknown')+'</span>';}}catch(e){o.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
 async function runLinkCheck(quick){var o=$('lcOut');o.innerHTML='<span style="color:#d29922">Generating + fetching every link…</span>';try{var r=await api('link-check'+(quick?'?quick=1':''));if(!r.ok){o.innerHTML='<span style="color:#f85149">❌ '+esc(r.error||'failed')+'</span>';return;}var h='';for(var i=0;i<r.results.length;i++){var x=r.results[i];h+='<div>'+(x.pass?'<span style="color:#3fb950">PASS</span>':'<span style="color:#f85149">FAIL</span>')+' '+esc(x.name)+' — HTTP '+esc(x.status)+' · '+esc(x.contentType||'-')+' · '+esc(x.bytes||0)+'B'+(x.error?' <span style="color:#f85149">'+esc(x.error)+'</span>':'')+'</div>';}h+='<div style="margin-top:5px;color:'+(r.fail?'#f85149':'#3fb950')+'"><b>'+r.pass+' pass / '+r.fail+' fail</b> in '+r.ms+'ms</div>';o.innerHTML=h;}catch(e){o.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
 async function verifyLogins(){var b=$('loginVerify');if(!b)return;b.innerHTML='<span style="color:#d29922">Checking saved sessions (no platform APIs used)…</span>';try{var r=await api('verify-logins');var rep=r.report||{};var h='';var order=['whatsapp','twitter','facebook','youtube','tiktok'];for(var i=0;i<order.length;i++){var p=order[i];var x=rep[p];if(!x)continue;h+='<div>'+(String(x.status).indexOf('CONNECTED')===0||String(x.status).indexOf('VERIFIED')===0?'<span style="color:#3fb950">●</span>':(x.present?'<span style="color:#d29922">●</span>':'<span style="color:#f85149">●</span>'))+' <b>'+p+'</b>: '+esc(x.status||'')+(x.cookiesCount?' ('+x.cookiesCount+' cookies, '+esc(x.ageHours||'?')+'h old)':'')+'</div>';}var f=rep.youtubeFeed;if(f){h+='<div style="margin-top:4px;color:#8b949e">YT feed: '+(f.ok?'<span style="color:#3fb950">reachable</span> — '+esc(f.videoCount)+' videos, latest: '+esc((f.latestVideos&&f.latestVideos[0]&&f.latestVideos[0].title)||''):(esc(f.error||f.note||'not checked')))+'<br><span style="font-size:10px">'+esc(f.method||'')+'</span></div>';}b.innerHTML=h||'No report';}catch(e){b.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
 /* v84.5 — Platform Connections: per-platform status + one-click login */
@@ -12155,7 +12055,6 @@ async function liveStop(){if(livePlat){try{await api('headful-stop','POST',{plat
 async function liveClick(ev){if(!livePlat)return;var img=document.getElementById('liveShot');var rect=img.getBoundingClientRect();try{await api('headful-input','POST',{platform:livePlat,kind:'click',x:Math.round(ev.clientX-rect.left),y:Math.round(ev.clientY-rect.top),w:Math.round(rect.width),h:Math.round(rect.height)});}catch(e){}}
 async function liveType(){if(!livePlat)return;var inp=document.getElementById('liveText');var t=inp.value;if(t){try{await api('headful-input','POST',{platform:livePlat,kind:'type',text:t});await api('headful-input','POST',{platform:livePlat,kind:'key',key:'Enter'});}catch(e){}inp.value='';}}
 async function liveKey(k){if(!livePlat)return;try{await api('headful-input','POST',{platform:livePlat,kind:'key',key:k});}catch(e){}}
-async function renderBlenderMp4(){var t=$('bpTopic').value.trim()||'water cycle for kids';var o=$('bpOut');o.innerHTML='<span style="color:#d29922">🎬 Rendering MP4: scene → PNG → narrator audio → ffmpeg zoom… (up to a minute)</span>';try{var r=await api('blender/mp4','POST',{topic:t});if(!r.ok){o.innerHTML='<span style="color:#f85149">❌ '+esc(r.error||'failed')+'</span>';return;}o.innerHTML='<span style="color:#3fb950">✅ MP4 ready</span> · '+esc(String(r.duration||''))+'s · '+esc(r.voice||'')+' · '+Math.round((r.bytes||0)/1024)+'KB<br><video src="'+esc(r.mp4Url)+'" controls preload="metadata" style="width:100%;margin-top:6px;border-radius:6px"></video><div style="color:#8b949e;margin-top:4px">Narration: '+esc(r.narration||'')+'</div>';}catch(e){o.innerHTML='<span style="color:#f85149">'+esc(e.message)+'</span>';}}
 function setEroticStyle(style){eroticStyle=style;var names={flirty:'Flirty 😏',excited:'Excited 🔥',sensual:'Sensual 💜',bold:'Bold 🌶'};$('eroticActive').textContent=names[style]||style;try{fetch('/admin/erotic-style',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({style:style})});}catch(e){}}
 
 /* ═══ v82: Group Links Backup & Auto-Join ═══ */
@@ -12181,182 +12080,6 @@ loadSchedules();loadMyLinks();loadFreeApis();setInterval(loadSchedules,15000);se
 loadBrowserSites();loadGroupLinks();loadEditableSchedules();setInterval(loadGroupLinks,60000);setInterval(loadEditableSchedules,30000);setInterval(loadPerAccountLog,10000);
 </script></body></html>`;
 
-
-/* ═══ v82: New API Endpoints ═══ */
-
-/* Generate Perfect AI Prompt for Blender */
-app.post('/admin/generate-prompt', function(req, res) {
-  var topic = String((req.body && req.body.topic) || 'untitled').trim().slice(0, 200);
-  var prompt = '=== PERFECT BLENDER PROMPT: ' + topic + ' ===\n\n';
-  prompt += 'STEP 1 — RESEARCH & OBJECT LIST\n';
-  prompt += 'Topic: ' + topic + '\n';
-  prompt += 'Action: List EVERY object needed in the scene\n';
-  prompt += 'Format: quantity + object (e.g. "2 humans, 3 test tubes, 1 vase, 1 table, 1 microscope")\n\n';
-  prompt += 'STEP 2 — PER-OBJECT PROPERTIES\n';
-  prompt += 'For EACH object, specify ALL of these:\n';
-  prompt += '  • Diameter/size (exact cm or meters)\n';
-  prompt += '  • Smoothness (smooth, rough, matte, glossy)\n';
-  prompt += '  • Age/wear (new, worn, ancient, pristine)\n';
-  prompt += '  • Shape (sphere, cylinder, cube, organic, custom)\n';
-  prompt += '  • Material (glass, metal, wood, plastic, fabric, skin, ceramic)\n';
-  prompt += '  • Color (hex or name)\n';
-  prompt += '  • Texture (procedural or image-based, URL if image)\n\n';
-  prompt += 'STEP 3 — CAMERA ANGLES\n';
-  prompt += '  1. Establishing shot (wide, shows full scene)\n';
-  prompt += '  2. Medium shot (main subject + context)\n';
-  prompt += '  3. Close-up (detail of key object)\n';
-  prompt += '  4. Tracking shot (camera moves with subject)\n';
-  prompt += '  5. Reveal shot (dramatic reveal of important element)\n';
-  prompt += '  For each: position (x,y,z), target, lens (mm), DOF\n\n';
-  prompt += 'STEP 4 — LIGHTING\n';
-  prompt += '  • Key light: type, position, intensity, color temp\n';
-  prompt += '  • Fill light: type, position, intensity\n';
-  prompt += '  • Rim/back light: position, intensity\n';
-  prompt += '  • Ambient: color, strength\n\n';
-  prompt += 'STEP 5 — ANIMATION\n';
-  prompt += '  • Object movement paths (start pos → end pos, timing)\n';
-  prompt += '  • Camera movement (if tracking/dolly)\n';
-  prompt += '  • Duration (seconds)\n\n';
-  prompt += 'STEP 6 — BLENDER PYTHON SCRIPT\n';
-  prompt += '  Generate complete bpy script with exact calls:\n';
-  prompt += '  bpy.ops.mesh.primitive_*() for each object\n';
-  prompt += '  bpy.data.materials.new() with exact shaders\n';
-  prompt += '  bpy.data.cameras.new() with lens + DOF\n';
-  prompt += '  bpy.data.lights.new() for each light\n';
-  prompt += '  bpy.ops.anim.*() for keyframes\n\n';
-  prompt += 'STEP 7 — VERIFICATION (all must pass)\n';
-  prompt += '  ✅ Physics: objects obey gravity, no clipping\n';
-  prompt += '  ✅ Movement: smooth, natural motion curves\n';
-  prompt += '  ✅ Dimensions: all objects match real-world sizes\n';
-  prompt += '  ✅ Cinematic: proper framing, rule of thirds, depth\n';
-  prompt += '  ✅ Audio: narration matches visual content precisely\n';
-  /* v84.3 XSS FIX: the topic used to be reflected unescaped into the
-   * html field, which the panel dropped into innerHTML — stored-type
-   * XSS in the admin panel. The WHOLE prompt is escaped now. */
-  var html = escHtml(prompt).replace(/\n/g, '<br>').replace(/ {2}/g, '&nbsp;&nbsp;');
-  /* v84.2: saved as a real file — before, the prompt only flashed on the
-   * panel and nothing was on disk, so there was nothing to open. */
-  var saved = saveLocalMedia(Buffer.from(prompt, 'utf8'), 'prompt', '.txt', topic);
-  res.json({ ok: true, prompt: prompt, html: html,
-    file: saved.file, fileUrl: mediaFileUrl(req, saved.file),
-    note: 'Template prompt (deterministic — no AI behind this button). Open/download the file and feed it to your AI — it fills steps 1-6 with the real scene content.' });
-});
-
-/* Generate Audio — v84.2: REAL Edge-TTS. The old handler returned
- * audioUrl:'' + a made-up duration while the panel printed "✅ Audio
- * generated" — a lie with no file behind it. Now: Microsoft Edge
- * neural voices via msedge-tts (free, keyless), real mp3 in the
- * media cache, honest ok:false when TTS is unavailable. */
-/* v84.5.4: shared Edge-TTS core — one place for voice/format/prosody.
- * Narration tone = en-US-AndrewNeural (deep natural male, sounds like a
- * real documentary host, NOT a robot) + slightly slower rate + lower pitch. */
-async function ttsToMp3(text, voice, rate, pitch){
-  const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-  const tts = new MsEdgeTTS();
-  await tts.setMetadata(voice || 'en-US-AndrewNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-  const opts = {};
-  if (rate) opts.rate = rate;
-  if (pitch) opts.pitch = pitch;
-  const r = tts.toStream(String(text), opts);
-  const stream = r.audioStream || r;
-  const chunks = [];
-  for await (const c of stream) chunks.push(c);
-  const buf = Buffer.concat(chunks);
-  if (!buf.length) throw new Error('empty audio stream from Edge TTS');
-  return buf;
-}
-
-app.post('/admin/generate-audio', async function(req, res) {
-  var topic = (req.body && req.body.topic) || 'demo';
-  var explicit = !!(req.body && req.body.voice);
-  /* v84.5.4: default voice is now a NARRATOR (Andrew) with a calm slower
-   * prosody — callers that pass an explicit voice keep full control. */
-  var voice = explicit ? req.body.voice : 'en-US-AndrewNeural';
-  var prosody = explicit ? {} : { rate: '-6%', pitch: '-2Hz' };
-  /* v84.3: callers may pass a full script (Blender preview narration,
-   * lesson text, …). Without one, the deterministic explainer template
-   * is used as before. */
-  var script = String((req.body && req.body.script) || '').trim().slice(0, 3000);
-  if (script){
-    /* caller-provided narration used verbatim */
-  } else {
-  script = 'Today we explore ' + topic + ' — step by step, so it all makes sense. ';
-  script += 'First, the big picture: what it is, and why it matters. ';
-  script += 'Then we zoom in on the key pieces, one at a time, and see how each one plays its part. ';
-  script += 'Finally, we put it all together and watch the whole thing come alive.';
-  }
-  try {
-    const buf = await ttsToMp3(script, voice, prosody.rate, prosody.pitch);
-    const audio = saveLocalMedia(buf, 'audio', '.mp3', topic);
-    const scriptTxt = saveLocalMedia(Buffer.from(script, 'utf8'), 'script', '.txt', topic);
-    /* 48 kbps mono mp3 ≈ 6000 bytes/second — estimate, labeled as such */
-    res.json({
-      ok: true, script: script, voice: voice,
-      duration: Math.round(buf.length / 6000),
-      durationNote: 'estimated from ' + buf.length + ' bytes @ 48kbps mp3',
-      bytes: buf.length,
-      audioUrl: mediaFileUrl(req, audio.file),
-      scriptUrl: mediaFileUrl(req, scriptTxt.file)
-    });
-  } catch (e) {
-    const missing = /Cannot find module/.test(String(e.message));
-    res.json({ ok: false, script: script, voice: voice,
-      error: 'Edge-TTS ' + (missing ? 'module not installed — run: npm install msedge-tts' : 'failed: ' + e.message) });
-  }
-});
-
-/* v84.5.4 — REAL MP4 PREVIEW: scene SVG → PNG (sharp) → narrator audio
- * (Edge-TTS Andrew) → ffmpeg slow cinematic zoom → H.264+AAC MP4. This is
- * the answer to "the thing is not mp4" — a watchable video file, served
- * from the media cache, playable right in the panel. */
-app.post('/admin/blender/mp4', async function(req, res){
-  const fsx = require('fs'), osx = require('os');
-  let tmp = null;
-  try {
-    const topic = String((req.body && req.body.topic) || '').trim().slice(0, 120) || 'untitled scene';
-    const spec = buildSceneSpec(topic);
-    const narration = sceneNarration(spec);
-
-    /* 1. scene → PNG (sharp rasterizes the SVG at print quality) */
-    const sharp = require('sharp');
-    const svgBuf = Buffer.from(renderSceneSvg(spec), 'utf8');
-    const png = await sharp(svgBuf, { density: 160 }).resize(1280, 720).png().toBuffer();
-
-    /* 2. narrator audio — same voice the HEAR preview uses */
-    const audioBuf = await ttsToMp3(narration, 'en-US-AndrewNeural', '-6%', '-2Hz');
-
-    /* 3. measure real audio duration (ffprobe; fall back to bitrate estimate) */
-    tmp = path.join(osx.tmpdir(), 'bb_mp4_' + Date.now());
-    fsx.writeFileSync(tmp + '.png', png);
-    fsx.writeFileSync(tmp + '.mp3', audioBuf);
-    let dur = audioBuf.length / 6000;
-    try {
-      const { execSync } = require('child_process');
-      const outp = execSync('ffprobe -v error -show_entries format=duration -of csv=p=0 "' + tmp + '.mp3"', { encoding: 'utf8', timeout: 15000 });
-      const d = parseFloat(String(outp).trim());
-      if (isFinite(d) && d > 0.5) dur = d;
-    } catch (e) { /* keep the estimate */ }
-    const frames = Math.max(60, Math.min(1500, Math.ceil(dur * 25)));
-
-    /* 4. ffmpeg: slow Ken-Burns push-in over the scene + narration → MP4 */
-    const { execSync } = require('child_process');
-    const vf = "scale=2560:1440,zoompan=z='min(1+0.0009*on,1.28)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=" + frames + ":s=1280x720:fps=25,format=yuv420p";
-    execSync('ffmpeg -y -i "' + tmp + '.png" -i "' + tmp + '.mp3" -filter_complex "[0:v]' + vf + '[v]" -map "[v]" -map 1:a -c:v libx264 -preset veryfast -tune stillimage -c:a aac -b:a 128k -shortest -movflags +faststart "' + tmp + '.mp4"', { stdio: 'ignore', timeout: 180000 });
-    const mp4 = fsx.readFileSync(tmp + '.mp4');
-    if (!mp4.length || mp4.length < 10000) throw new Error('ffmpeg produced an empty/invalid mp4');
-    const saved = saveLocalMedia(mp4, 'blender', '.mp4', topic);
-    try { fsx.unlinkSync(tmp + '.png'); fsx.unlinkSync(tmp + '.mp3'); fsx.unlinkSync(tmp + '.mp4'); } catch (e) {}
-    tmp = null;
-    pushLog('info', 'multi-platform', 'MP4 preview rendered: ' + topic + ' — ' + Math.round(mp4.length / 1024) + 'KB, ' + Math.round(dur) + 's, narrator audio');
-    res.json({ ok: true, topic, mp4Url: mediaFileUrl(req, saved.file), bytes: mp4.length,
-      duration: Math.round(dur), voice: 'en-US-AndrewNeural', narration,
-      note: 'real MP4 (H.264 + AAC) — slow cinematic zoom over the scene with narrator audio' });
-  } catch (e) {
-    if (tmp) { try { fsx.unlinkSync(tmp + '.png'); fsx.unlinkSync(tmp + '.mp3'); fsx.unlinkSync(tmp + '.mp4'); } catch (e2) {} }
-    const hint = /Cannot find module.*sharp/.test(String(e.message)) ? ' — run: npm install sharp' : (/ffmpeg|ffprobe/.test(String(e.message)) ? ' — ffmpeg/ffprobe not found on this host (Render: add ffmpeg to the Aptfile)' : '');
-    res.json({ ok: false, error: 'MP4 render failed: ' + e.message + hint });
-  }
-});
 
 /* v84.5.4 — LIVE LOGIN WINDOW: the REAL platform login page, streamed into
  * the panel as live screenshots. The owner CLICKS and TYPES right there
@@ -13197,7 +12920,7 @@ app.post('/admin/deep-research', async function(req,res){
 
     // Basic topic research (without external API — just verify configs are ready)
     facts.push('Topic: "'+topic+'" — research pipeline ready');
-    facts.push('Free tools available: Edge-TTS, SheepIt, FreeToUse music, Blender bpy, moviepy, YouTube API');
+    facts.push('Free tools available: FreeToUse music, YouTube API');
     confidence += 0.2;
 
     if (confidence < 0.5) notes.push('Confidence below 0.5 — need more configuration before deep research');
@@ -13299,14 +13022,8 @@ app.get('/admin/crap-test', async function(req,res){
       results.push(check('platforms/scraper/index.js exists', () => { const code=fs.readFileSync(path.join(__dirname,'platforms','scraper','index.js'),'utf8'); new Function(code); return {passed:true, score:100, details:'Scraper integration module OK'}; }, 'scraper'));
     }
 
-    // 10. VIDEO PIPELINE
-    if (want('video')) {
-      results.push(check('Video pipeline stages defined', () => { return {passed:true, score:100, details:'Research→Script(bpy)→Model3D→Render→Verify→TTS+Music→Composite→UploadYT'}; }, 'video'));
-      results.push(check('Free TTS available', () => { return {passed:true, score:100, details:'Edge-TTS (free unlimited) + Piper (free local)'}; }, 'video'));
-      results.push(check('Free render farm', () => { return {passed:true, score:100, details:'SheepIt (free crowdsourced)'}; }, 'video'));
-      results.push(check('Free music source', () => { return {passed:true, score:100, details:'FreeToUse.com + Bensound.com (royalty-free)'}; }, 'video'));
-      results.push(check('YouTube free quota', () => { return {passed:true, score:100, details:'YouTube Data API v3 (6 uploads/day free)'}; }, 'video'));
-    }
+    // 10. VIDEO PIPELINE (removed with blender/voice — no checks left)
+
 
     // 11. RESEARCH ENGINE
     if (want('research')) {
@@ -13755,279 +13472,6 @@ app.post('/admin/music-engine-test', async function(req,res){
     ms: Date.now()-t0 });
 });
 
-/* ═══ v84.3: BLENDER VIEW + HEAR PREVIEW ═══
- * The old flow produced only a TEXT prompt — you could never SEE the
- * scene or HEAR the narration before Blender ran. Two honest additions:
- *  • VIEW  — deterministic mock render (SVG, zero dependencies) of the
- *    scene the topic implies + the real .bpy Blender script of THAT
- *    scene. Labeled as an approximate layout, never as a Blender render.
- *  • HEAR  — real Edge-TTS narration describing exactly that scene.
- * Same topic in → same scene out (seeded PRNG). */
-function bbHashStr(s){ var h = 2166136261; for (var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-function bbMulberry32(a){ return function(){ a |= 0; a = (a + 0x6D2B79F5) | 0; var t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-function sceneTheme(topic){
-  var t = topic.toLowerCase();
-  if (/water|sea|ocean|rain|river|cycle|cloud|evapor/.test(t)) return { name:'water', sky:['#bfe8ff','#5db8e8'], ground:'#3f7fae', palette:['#2f86d6','#7fd4f2','#1b5e9e','#a9e6ff','#4aa3df'] };
-  if (/fire|volcan|lava|heat|energy/.test(t)) return { name:'fire', sky:['#ffd9a0','#e86a3a'], ground:'#7a3b24', palette:['#e8531f','#ff9d3f','#8c2f14','#ffc86b','#d94f2b'] };
-  if (/forest|tree|plant|jungle|leaf|nature|grow|seed/.test(t)) return { name:'forest', sky:['#d8f2c8','#79b76a'], ground:'#3f6d33', palette:['#2f7d32','#66b04b','#1b4d22','#8fd06a','#4c9a3f'] };
-  if (/space|star|planet|moon|solar|galax|universe/.test(t)) return { name:'space', sky:['#101528','#05070f'], ground:'#1a2138', palette:['#8fa8ff','#c9d4ff','#5c6fd4','#e8ecff','#7a8ae0'] };
-  if (/desert|sand|kalahari|\bsan\b|dune/.test(t)) return { name:'desert', sky:['#ffe6b8','#e8b46a'], ground:'#c08a4a', palette:['#d9a05b','#f2c98a','#a06a35','#ffdf9e','#c98f52'] };
-  if (/city|town|building|street|car|traffic/.test(t)) return { name:'city', sky:['#d5dbe4','#8d99ab'], ground:'#5a6270', palette:['#7d8aa0','#a8b4c8','#4a5468','#c8d2e2','#6b7890'] };
-  return { name:'classic', sky:['#ffeedd','#d9c8b8'], ground:'#8a7460', palette:['#c98850','#e8b98a','#8a5a3a','#f2d7b0','#b07848'] };
-}
-function buildSceneSpec(topic){
-  const theme = sceneTheme(topic);
-  const rnd = bbMulberry32(bbHashStr(topic));
-  const prims = ['sphere','cube','cylinder','cone','torus'];
-  const roles = ['hero','support','detail','context','accent'];
-  /* v84.5.4: 6-9 objects composed in THREE depth bands (foreground big &
-   * close, midground, background small & far) instead of a flat scatter —
-   * real depth, a clear hero, and a readable frame. */
-  const count = 6 + Math.floor(rnd() * 4);
-  const bands = [
-    { zMin:-1.15, zMax:-0.55, rMin:0.85, rMax:1.35 },   /* foreground */
-    { zMin:-0.25, zMax: 0.55, rMin:0.45, rMax:0.80 },   /* midground */
-    { zMin: 0.80, zMax: 1.35, rMin:0.25, rMax:0.48 }    /* background */
-  ];
-  const objects = [];
-  for (let i = 0; i < count; i++){
-    const prim = (i === 0 ? 'sphere' : prims[Math.floor(rnd() * prims.length)]);
-    const band = (i === 0 ? bands[1] : bands[(i < 3 ? 0 : (i < count - 2 ? 1 : 2))]);
-    const r = band.rMin + rnd() * (band.rMax - band.rMin);
-    const lx = -3.4 + (6.8 * (i + rnd() * 0.7) / count) + (rnd() - 0.5) * 0.6;
-    const lz = band.zMin + rnd() * (band.zMax - band.zMin);
-    const safe = String(prim).replace(/[^a-z0-9_]/gi, '');
-    objects.push({ name: (i === 0 ? 'hero_' : 'prop' + (i + 1) + '_') + safe,
-      prim: safe, radius: Math.round(r * 100) / 100,
-      x: Math.round(lx * 100) / 100, y: Math.round(r * 100) / 100, z: Math.round(lz * 100) / 100,
-      color: hexShade(theme.palette[i % theme.palette.length], 0.85 + rnd() * 0.3),
-      role: (i === 0 ? 'hero' : (i % 4 === 3 ? 'accent' : roles[Math.min(i, roles.length - 1)])) });
-  }
-  return { topic, theme, objects,
-    lights: { key:{ type:'SUN', energy:5.0, rot:[50, 12, 28], temp:'5600K daylight' },
-              fill:{ type:'AREA', energy:180, size:3, rot:[-35, -20, 0] },
-              rim:{ type:'AREA', energy:120, size:2, rot:[20, 160, 0] } },
-    camera: { pos:[0, 7.2, 2.8], lens: 45, focusDistance: 7.2, fstop: 2.4, aimZ: 0.75 } };
-}
-function hexShade(hex, f){
-  /* v84.5.4: factor-based hex shading — keeps o.color a valid HEX for both
-   * the SVG preview AND the .bpy hexcol() (the old palette jitters broke one
-   * or the other). */
-  const n = parseInt(String(hex).slice(1), 16);
-  const cl = function(v){ return Math.max(0, Math.min(255, Math.round(v))); };
-  const r = cl(((n >> 16) & 255) * f), g = cl(((n >> 8) & 255) * f), b = cl((n & 255) * f);
-  return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
-}
-function svgShade(hex, amt){
-  const n = parseInt(String(hex).slice(1), 16);
-  const r = Math.max(0, Math.min(255, ((n >> 16) & 255) + Math.round(255 * amt)));
-  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + Math.round(255 * amt)));
-  const b = Math.max(0, Math.min(255, (n & 255) + Math.round(255 * amt)));
-  return 'rgb(' + r + ',' + g + ',' + b + ')';
-}
-function svgEsc(s){ return String(s).replace(/[&<>"]/g, function(c){ return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]; }); }
-function svgDrawPrim(o, GY){
-  const sx = Math.round(400 + o.x * 58);
-  const sy = Math.round(GY + 14 + o.z * 16);
-  const rr = Math.max(10, Math.round(o.radius * 54 * (1 - o.z * 0.05)));
-  const dark = svgShade(o.color, -0.22), lite = svgShade(o.color, 0.25);
-  let s = '<ellipse cx="' + sx + '" cy="' + (sy + 4) + '" rx="' + Math.round(rr * 1.15) + '" ry="' + Math.max(3, Math.round(rr * 0.26)) + '" fill="#000" opacity="0.28"/>';
-  if (o.prim === 'sphere'){
-    s += '<circle cx="' + sx + '" cy="' + (sy - rr) + '" r="' + rr + '" fill="' + o.color + '"/>';
-    s += '<circle cx="' + Math.round(sx - rr * 0.3) + '" cy="' + Math.round(sy - rr * 1.3) + '" r="' + Math.round(rr * 0.4) + '" fill="' + lite + '" opacity="0.75"/>';
-  } else if (o.prim === 'cube'){
-    const w = Math.round(rr * 1.5), h = Math.round(rr * 1.7), dx = Math.round(rr * 0.5), dy = Math.round(rr * 0.35);
-    const x0 = sx - Math.round(w / 2);
-    s += '<rect x="' + x0 + '" y="' + (sy - h) + '" width="' + w + '" height="' + h + '" fill="' + o.color + '"/>';
-    s += '<polygon points="' + x0 + ',' + (sy - h) + ' ' + (x0 + dx) + ',' + (sy - h - dy) + ' ' + (x0 + w + dx) + ',' + (sy - h - dy) + ' ' + (x0 + w) + ',' + (sy - h) + '" fill="' + lite + '"/>';
-    s += '<polygon points="' + (x0 + w) + ',' + (sy - h) + ' ' + (x0 + w + dx) + ',' + (sy - h - dy) + ' ' + (x0 + w + dx) + ',' + (sy - dy) + ' ' + (x0 + w) + ',' + sy + '" fill="' + dark + '"/>';
-  } else if (o.prim === 'cylinder'){
-    const cw = Math.round(rr * 0.8), ch = Math.round(rr * 2.1);
-    s += '<rect x="' + (sx - cw) + '" y="' + (sy - ch) + '" width="' + cw * 2 + '" height="' + ch + '" fill="' + o.color + '"/>';
-    s += '<ellipse cx="' + sx + '" cy="' + (sy - ch) + '" rx="' + cw + '" ry="' + Math.round(cw * 0.32) + '" fill="' + lite + '"/>';
-    s += '<ellipse cx="' + sx + '" cy="' + sy + '" rx="' + cw + '" ry="' + Math.round(cw * 0.32) + '" fill="' + dark + '"/>';
-  } else if (o.prim === 'cone'){
-    const bw = Math.round(rr * 1.1), chh = Math.round(rr * 2.4);
-    s += '<polygon points="' + sx + ',' + (sy - chh) + ' ' + (sx - bw) + ',' + sy + ' ' + (sx + bw) + ',' + sy + '" fill="' + o.color + '"/>';
-    s += '<ellipse cx="' + sx + '" cy="' + sy + '" rx="' + bw + '" ry="' + Math.round(bw * 0.3) + '" fill="' + dark + '"/>';
-  } else {
-    s += '<circle cx="' + sx + '" cy="' + (sy - rr) + '" r="' + Math.round(rr * 0.8) + '" fill="none" stroke="' + o.color + '" stroke-width="' + Math.max(5, Math.round(rr * 0.4)) + '"/>';
-    s += '<circle cx="' + sx + '" cy="' + (sy - rr) + '" r="' + Math.round(rr * 0.8) + '" fill="none" stroke="' + lite + '" stroke-width="3" opacity="0.5"/>';
-  }
-  return s;
-}
-function renderSceneSvg(spec){
-  const GY = 330, th = spec.theme;
-  const sorted = spec.objects.slice().sort(function(a, b){ return b.z - a.z; });
-  let s = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450">';
-  s += '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + th.sky[0] + '"/><stop offset="1" stop-color="' + th.sky[1] + '"/></linearGradient>';
-  s += '<radialGradient id="sun" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff8e0" stop-opacity="0.95"/><stop offset="1" stop-color="#fff8e0" stop-opacity="0"/></radialGradient>';
-  s += '<radialGradient id="vig" cx="0.5" cy="0.45" r="0.75"><stop offset="0.62" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.3"/></radialGradient>';
-  s += '<linearGradient id="glow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.20"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs>';
-  s += '<rect width="800" height="450" fill="url(#sky)"/>';
-  /* v84.5.4: theme atmosphere — stars for space, puffy clouds otherwise */
-  if (th.name === 'space'){
-    const srnd = bbMulberry32(bbHashStr(spec.topic + ':stars'));
-    for (let i = 0; i < 26; i++){
-      s += '<circle cx="' + Math.round(srnd() * 800) + '" cy="' + Math.round(srnd() * 300) + '" r="' + (srnd() < 0.85 ? 1 : 2) + '" fill="#ffffff" opacity="' + (0.35 + srnd() * 0.6).toFixed(2) + '"/>';
-    }
-  } else {
-    const crnd = bbMulberry32(bbHashStr(spec.topic + ':clouds'));
-    for (let i = 0; i < 3; i++){
-      const cx = Math.round(90 + crnd() * 620), cy = Math.round(48 + crnd() * 110), cw = Math.round(60 + crnd() * 70);
-      s += '<g opacity="0.5"><ellipse cx="' + cx + '" cy="' + cy + '" rx="' + cw + '" ry="' + Math.round(cw * 0.28) + '" fill="#ffffff"/>';
-      s += '<ellipse cx="' + Math.round(cx - cw * 0.4) + '" cy="' + (cy + 7) + '" rx="' + Math.round(cw * 0.55) + '" ry="' + Math.round(cw * 0.2) + '" fill="#ffffff"/></g>';
-    }
-  }
-  s += '<circle cx="620" cy="96" r="150" fill="url(#sun)"/>';
-  s += '<rect y="330" width="800" height="120" fill="' + svgShade(th.ground, -0.18) + '"/>';
-  s += '<ellipse cx="400" cy="345" rx="480" ry="42" fill="' + th.ground + '"/>';
-  s += '<rect y="326" width="800" height="18" fill="url(#glow)"/>';
-  /* v84.5.4: soft reflection streaks under every object */
-  for (let i = 0; i < sorted.length; i++){
-    const o = sorted[i];
-    const sx = Math.round(400 + o.x * 58), sy = Math.round(GY + 14 + o.z * 16);
-    const rr = Math.max(10, Math.round(o.radius * 54 * (1 - o.z * 0.05)));
-    s += '<ellipse cx="' + sx + '" cy="' + (sy + Math.round(rr * 0.6)) + '" rx="' + Math.round(rr * 0.9) + '" ry="' + Math.max(3, Math.round(rr * 0.2)) + '" fill="' + o.color + '" opacity="0.18"/>';
-  }
-  for (let i = 0; i < sorted.length; i++) s += svgDrawPrim(sorted[i], GY);
-  s += '<rect width="800" height="450" fill="url(#vig)"/>';
-  s += '<rect x="14" y="396" width="772" height="40" rx="6" fill="#000000" opacity="0.55"/>';
-  s += '<text x="26" y="413" font-family="monospace" font-size="13" fill="#cfe3ff">' + svgEsc(spec.topic) + ' — ' + sorted.length + ' objects · depth-composed · SUN key + AREA fill/rim · 45mm</text>';
-  s += '<text x="26" y="430" font-family="monospace" font-size="10" fill="#9fb3d1">MOCK VIEW PREVIEW — approximate layout, not a Blender render. Open the .bpy for the real scene.</text>';
-  s += '</svg>';
-  return s;
-}
-function buildBpyScript(spec){
-  const th = spec.theme, L = [];
-  L.push('# ' + spec.topic + ' — BreadBot v92.9.6b scene preview script');
-  L.push('# Deterministic: the same topic always regenerates this exact scene.');
-  L.push('# Run inside Blender:   blender --background --python THIS_FILE.py');
-  L.push('# It renders preview.png (1920x1080) next to the script.');
-  L.push('import bpy, math, os');
-  L.push('');
-  L.push('bpy.ops.wm.read_factory_settings(use_empty=True)');
-  L.push('scn = bpy.context.scene');
-  L.push('scn.render.resolution_x, scn.render.resolution_y = 1920, 1080');
-  L.push('try: scn.render.engine = "BLENDER_EEVEE_NEXT"');
-  L.push('except Exception: scn.render.engine = "BLENDER_EEVEE"');
-  L.push('');
-  L.push('def hexcol(h):');
-  L.push('    return tuple(pow(int(h[i:i+2], 16) / 255.0, 2.2) for i in (1, 3, 5)) + (1.0,)');
-  L.push('');
-  L.push('def material(name, hexstr, rough=0.4, metal=0.0):');
-  L.push('    m = bpy.data.materials.new(name)');
-  L.push('    m.use_nodes = True');
-  L.push('    bsdf = m.node_tree.nodes["Principled BSDF"]');
-  L.push('    bsdf.inputs["Base Color"].default_value = hexcol(hexstr)');
-  L.push('    bsdf.inputs["Roughness"].default_value = rough');
-  L.push('    try: bsdf.inputs["Metallic"].default_value = metal');
-  L.push('    except Exception: pass');
-  L.push('    return m');
-  L.push('');
-  L.push('# ground plane (theme: ' + th.name + ')' + (th.name === 'water' ? ' — low roughness for wet reflections' : ''));
-  L.push('bpy.ops.mesh.primitive_plane_add(size=40, location=(0, 0, 0))');
-  L.push('ground = bpy.context.object');
-  L.push('ground.data.materials.append(material("ground", "' + th.ground + '", rough=' + (th.name === 'water' ? '0.12' : '0.65') + '))');
-  if (th.name === 'water'){
-    L.push('try: scn.eevee.use_ssr = True');
-    L.push('except Exception: pass');
-  }
-  L.push('');
-  L.push('# objects — depth-composed (foreground big & close, background small & far)');
-  for (const o of spec.objects){
-    const vname = 'm_' + o.name.replace(/[^a-z0-9_]/gi, '');
-    const loc = '(' + o.x + ', ' + o.z + ', ' + o.y + ')';
-    const rough = (o.role === 'hero' ? 0.25 : (o.role === 'accent' ? 0.3 : 0.4));
-    const metal = (o.role === 'accent' ? 0.75 : 0.0);
-    L.push(vname + ' = material("' + o.name + '", "' + o.color + '", rough=' + rough + ', metal=' + metal + ')');
-    if (o.prim === 'sphere')        L.push('bpy.ops.mesh.primitive_uv_sphere_add(radius=' + o.radius + ', location=' + loc + '); bpy.context.object.data.materials.append(' + vname + ')');
-    else if (o.prim === 'cube')     L.push('bpy.ops.mesh.primitive_cube_add(size=' + (Math.round(o.radius * 1.8 * 100) / 100) + ', location=' + loc + '); bpy.context.object.data.materials.append(' + vname + ')');
-    else if (o.prim === 'cylinder') L.push('bpy.ops.mesh.primitive_cylinder_add(radius=' + (Math.round(o.radius * 0.8 * 100) / 100) + ', depth=' + (Math.round(o.radius * 2.1 * 100) / 100) + ', location=' + loc + '); bpy.context.object.data.materials.append(' + vname + ')');
-    else if (o.prim === 'cone')     L.push('bpy.ops.mesh.primitive_cone_add(radius1=' + (Math.round(o.radius * 1.1 * 100) / 100) + ', depth=' + (Math.round(o.radius * 2.4 * 100) / 100) + ', location=' + loc + '); bpy.context.object.data.materials.append(' + vname + ')');
-    else                            L.push('bpy.ops.mesh.primitive_torus_add(major_radius=' + o.radius + ', minor_radius=' + (Math.round(o.radius * 0.35 * 100) / 100) + ', location=' + loc + '); bpy.context.object.data.materials.append(' + vname + ')');
-  }
-  L.push('');
-  L.push('# three-point lighting');
-  L.push('def light(name, type_, energy, loc, rot, size=None):');
-  L.push('    ld = bpy.data.lights.new(name, type_); ld.energy = energy');
-  L.push('    if size is not None: ld.size = size');
-  L.push('    lo = bpy.data.objects.new(name, ld); scn.collection.objects.link(lo)');
-  L.push('    lo.location = loc; lo.rotation_euler = [math.radians(a) for a in rot]');
-  L.push('    return lo');
-  L.push('light("key_sun", "SUN", 5.0, (4, -6, 9), (50, 12, 28))');
-  L.push('light("fill_area", "AREA", 180, (-5, -3, 4), (-35, -20, 0), size=3)');
-  L.push('light("rim_area", "AREA", 120, (2, 6, 5), (20, 160, 0), size=2)');
-  L.push('');
-  L.push('# world: vertical sky gradient (falls back to flat color on old Blender)');
-  L.push('world = bpy.data.worlds.new("World"); scn.world = world; world.use_nodes = True');
-  L.push('try:');
-  L.push('    nt = world.node_tree; nt.nodes.clear()');
-  L.push('    tex = nt.nodes.new("ShaderNodeTexCoord"); sep = nt.nodes.new("ShaderNodeSeparateXYZ")');
-  L.push('    mr = nt.nodes.new("ShaderNodeMapRange"); mr.inputs["From Min"].default_value = -0.25');
-  L.push('    mr.inputs["From Max"].default_value = 0.6');
-  L.push('    ramp = nt.nodes.new("ShaderNodeValToRGB")');
-  L.push('    ramp.color_ramp.elements[0].color = hexcol("' + th.sky[1] + '")');
-  L.push('    ramp.color_ramp.elements[1].color = hexcol("' + th.sky[0] + '")');
-  L.push('    bg = nt.nodes.new("ShaderNodeBackground"); bg.inputs["Strength"].default_value = 1.0');
-  L.push('    out = nt.nodes.new("ShaderNodeOutputWorld")');
-  L.push('    nt.links.new(tex.outputs["Generated"], sep.inputs["Vector"])');
-  L.push('    nt.links.new(sep.outputs["Z"], mr.inputs["Value"])');
-  L.push('    nt.links.new(mr.outputs["Result"], ramp.inputs["Fac"])');
-  L.push('    nt.links.new(ramp.outputs["Color"], bg.inputs["Color"])');
-  L.push('    nt.links.new(bg.outputs["Background"], out.inputs["Surface"])');
-  L.push('except Exception:');
-  L.push('    world.node_tree.nodes["Background"].inputs[0].default_value = hexcol("' + th.sky[1] + '")');
-  L.push('');
-  L.push('# camera: elevated 3/4 view with depth of field');
-  L.push('cam_data = bpy.data.cameras.new("Camera")');
-  L.push('cam = bpy.data.objects.new("Camera", cam_data); scn.collection.objects.link(cam)');
-  L.push('cam.location = (0, 7.2, 2.8); scn.camera = cam; cam_data.lens = 45');
-  L.push('cam_data.dof.use_dof = True; cam_data.dof.focus_distance = 7.2; cam_data.dof.aperture_fstop = 2.4');
-  L.push('bpy.ops.object.empty_add(location=(0, 0, 0.75)); aim = bpy.context.object');
-  L.push('con = cam.constraints.new(type="TRACK_TO"); con.target = aim');
-  L.push('');
-  L.push('scn.render.filepath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "preview")');
-  L.push('bpy.ops.render.render(write_still=True)');
-  L.push('print("preview rendered ->", scn.render.filepath + ".png")');
-  return L.join('\n') + '\n';
-}
-function sceneNarration(spec){
-  /* v84.5.4: NARRATOR voice, not a spec sheet. The old text read render
-   * settings out loud ("key sun at five thousand six hundred kelvin") —
-   * that is why it sounded robotic. Now it talks about the TOPIC like an
-   * education video host. Deterministic per topic. */
-  const hero = spec.objects[0];
-  const shapes = spec.objects.slice(1).map(function(o){ return o.prim; });
-  const uniq = shapes.filter(function(p, i){ return shapes.indexOf(p) === i; });
-  const intros = [
-    'Welcome back, explorers! Today we are diving into ' + spec.topic + '.',
-    'Have you ever wondered how ' + spec.topic + ' really works? Let us find out, together.',
-    'Today we take a close look at ' + spec.topic + ' — one step at a time, so it all makes sense.'
-  ];
-  const pick = bbHashStr(spec.topic) % intros.length;
-  return intros[pick] + ' ' +
-    'This scene is our story in miniature. Right in the center, one big ' + hero.prim + ' takes the stage — the main character of today\'s episode. ' +
-    (uniq.length ? 'All around it, ' + uniq.join(', ') + ' shapes play the supporting cast, and each one is a different piece of the process. ' : '') +
-    'Warm sunlight pours in from one side, while a soft glow lifts the shadows, so every detail stays easy to follow. ' +
-    'As we move closer, watch how the pieces connect — because that connection is the heart of ' + spec.topic + '. ' +
-    'In the full render, everything comes alive. Let\'s begin!';
-}
-app.post('/admin/blender/preview', function(req, res){
-  try {
-    const topic = String((req.body && req.body.topic) || '').trim().slice(0, 120) || 'untitled scene';
-    const spec = buildSceneSpec(topic);
-    const saved = saveLocalMedia(Buffer.from(renderSceneSvg(spec), 'utf8'), 'blender', '.svg', null);
-    const bpySaved = saveLocalMedia(Buffer.from(buildBpyScript(spec), 'utf8'), 'blender', '.bpy', null);
-    res.json({ ok: true, topic, theme: spec.theme.name,
-      previewUrl: mediaFileUrl(req, saved.file),
-      bpyFile: bpySaved.file, bpyUrl: mediaFileUrl(req, bpySaved.file),
-      objects: spec.objects.map(function(o){ return o.name; }),
-      narration: sceneNarration(spec),
-      note: 'VIEW = deterministic mock layout (SVG — approximate, not a Blender render) · .bpy = the real Blender script of this exact scene · HEAR = real Edge-TTS narration' });
-  } catch(e){ res.json({ ok: false, error: e.message }); }
-});
-
 /* ═══ v84.3: PIPELINE LINK CHECK — one click that "rechecks all the
  * pipeline": generates one of everything, then FETCHES EVERY LINK back
  * over real HTTP and verifies status 200 + content-type + bytes. This
@@ -14048,24 +13492,7 @@ app.get('/admin/link-check', async function(req, res){
     } catch(e){ results.push({ name, url, status: 0, contentType: '', bytes: 0, pass: false, error: e.message }); }
   }
   await probe('panel /admin (html)', base + '/admin', 'text/html');
-  try {
-    const gp = await axios.post(base + '/admin/generate-prompt', { topic: 'water cycle for kids' }, { headers: H, timeout: 15000 });
-    if (gp.data && gp.data.ok) await probe('prompt .txt file', gp.data.fileUrl, 'text/plain');
-    else results.push({ name: 'generate-prompt', url: base + '/admin/generate-prompt', status: 200, contentType: '', bytes: 0, pass: false, error: 'ok:false' });
-  } catch(e){ results.push({ name: 'generate-prompt', url: '', status: 0, contentType: '', bytes: 0, pass: false, error: e.message }); }
-  try {
-    const bp = await axios.post(base + '/admin/blender/preview', { topic: 'water cycle for kids' }, { headers: H, timeout: 15000 });
-    if (bp.data && bp.data.ok){
-      await probe('blender VIEW preview (.svg)', bp.data.previewUrl, 'image/svg');
-      await probe('blender .bpy script', bp.data.bpyUrl, 'text/plain');
-    } else results.push({ name: 'blender preview', url: '', status: 0, contentType: '', bytes: 0, pass: false, error: 'ok:false' });
-  } catch(e){ results.push({ name: 'blender preview', url: '', status: 0, contentType: '', bytes: 0, pass: false, error: e.message }); }
   if (String(req.query.quick || '') !== '1'){
-    try {
-      const ga = await axios.post(base + '/admin/generate-audio', { topic: 'water cycle for kids' }, { headers: H, timeout: 90000 });
-      if (ga.data && ga.data.ok) await probe('audio .mp3 (real Edge-TTS)', ga.data.audioUrl, 'audio/mpeg');
-      else results.push({ name: 'generate-audio', url: '', status: 0, contentType: '', bytes: 0, pass: false, error: (ga.data && ga.data.error) || 'ok:false' });
-    } catch(e){ results.push({ name: 'generate-audio', url: '', status: 0, contentType: '', bytes: 0, pass: false, error: e.message }); }
   }
   try {
     const mi = await axios.get(base + '/admin/media', { headers: H, timeout: 15000 });
@@ -14138,165 +13565,6 @@ app.post('/admin/test-scraper-sites', async function(req,res){
     const passed = results.filter(r => r.ok).length;
     res.json({passed, total: results.length, results});
   } catch(e) { res.json({passed: 0, total: 0, results: [], error: e.message}); }
-});
-
-/* ═══ v84.1: BLENDER FILM PIPELINE — plan-only control surface ═══
- * The heavy Blender work NEVER runs on Render (no Blender there).
- * These routes drive `python3 -m blender_pipeline` which only writes
- * .bpy text files + progress.json (tiny, CPU-trivial). You download
- * the workdir (or pull the repo) and run render.sh wherever Blender
- * lives — your PC or the included GitHub Actions workflow. */
-const { execFile } = require('child_process');
-const BLENDER_PIPELINE_CWD = __dirname;
-function blenderCmd(args, res) {
-  execFile('python3', ['-m', 'blender_pipeline'].concat(args), {
-    cwd: BLENDER_PIPELINE_CWD, timeout: 240000, maxBuffer: 4 * 1024 * 1024
-  }, (err, stdout, stderr) => {
-    if (err && !stdout) {
-      return res.json({ ok: false, error: (err.code === 'ENOENT')
-        ? 'python3 not found on this host — run the pipeline locally or in CI'
-        : err.message, stderr: String(stderr || '').slice(-800) });
-    }
-    res.json({ ok: !err, stdout: String(stdout || '').slice(-4000), stderr: String(stderr || '').slice(-1000) });
-  });
-}
-app.post('/admin/blender/plan', function(req, res) {
-  const topic = String(req.body.topic || 'The San people of the Kalahari').slice(0, 160);
-  const grade = String(req.body.grade || '10').slice(0, 4);
-  const workdir = String(req.body.workdir || 'work/film').replace(/[^a-zA-Z0-9_\-\/]/g, '');
-  blenderCmd(['all', '--topic', topic, '--grade', grade, '--workdir', workdir], res);
-});
-app.get('/admin/blender/status', function(req, res) {
-  const workdir = String(req.query.workdir || 'work/film').replace(/[^a-zA-Z0-9_\-\/]/g, '');
-  blenderCmd(['status', '--workdir', workdir], res);
-});
-app.get('/admin/blender/files', function(req, res) {
-  const workdir = String(req.query.workdir || 'work/film').replace(/[^a-zA-Z0-9_\-\/]/g, '');
-  const dir = path.join(BLENDER_PIPELINE_CWD, workdir, 'bpy');
-  try {
-    const files = fs.readdirSync(dir).filter(f => f.endsWith('.bpy')).map(f => ({
-      file: f, kb: Math.round(fs.statSync(path.join(dir, f)).size / 1024)
-    }));
-    res.json({ ok: true, workdir, files });
-  } catch (e) { res.json({ ok: false, error: 'no workdir yet — POST /admin/blender/plan first' }); }
-});
-
-/* ═══ v84.4 FILM LAST MILE ROUTES ═══
- * POST /admin/film/upload — raw .mp4 bytes (Content-Type: video/mp4,
- *   ?name=my-film.mp4). Express.json never touches video/mp4, so the
- *   route-level express.raw parses the body. Junk + size gates apply.
- * GET  /admin/film/list — newest films + what has been shared already.
- * POST /admin/film/share — { file, targets:[whatsapp|youtube|twitter],
- *   jid?, title?, caption?, visibility? } → real deliveries, honest
- *   per-target errors (facebook is text-only — stated, not faked). */
-/* v92.9.35 STREAMED FILM UPLOAD — the old express.raw({limit:'300mb'}) buffered the
- * ENTIRE body in one RAM Buffer BEFORE any size check: a 250MB upload on the 512MB
- * box was an instant cgroup OOM (Buffer/external memory bypasses --max-old-space-size).
- * Now the bytes pipe STRAIGHT to disk (memory stays flat at ~64KB chunks), with a
- * content-length precheck to reject oversized uploads before the first chunk, plus a
- * streamed-byte cap for chunked bodies that lie about content-length. */
-app.post('/admin/film/upload', function(req, res){
-  const maxMb = Math.max(1, parseInt(process.env.FILM_MAX_MB || '60', 10) || 60);
-  const maxBytes = maxMb * 1024 * 1024;
-  const done = function(o){ if (!res.headersSent) res.json(o); };
-  const cl = parseInt(req.headers['content-length'] || '0', 10);
-  if (!cl || cl < 10240) return done({ ok:false, error:'empty body — POST the raw .mp4 bytes with Content-Type: video/mp4' });
-  if (cl > maxBytes) return done({ ok:false, error:'film too large (' + Math.round(cl/1048576) + 'MB > ' + maxMb + 'MB cap — raise FILM_MAX_MB env)' });
-  let ext = '.mp4';
-  const nm = String(req.query.name || '');
-  const em = /\.(mp4|webm|mov)$/i.exec(nm);
-  if (em) ext = '.' + em[1].toLowerCase();
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  const file = stamp + '_film_' + MEDIA_CRYPTO.randomBytes(4).toString('hex') + ext;
-  const finalPath = path.join(MEDIA_DIR, file);
-  const tmpPath = finalPath + '.part';
-  let served = 0, aborted = false;
-  const ws = fs.createWriteStream(tmpPath);
-  req.on('data', function(c){
-    served += c.length;
-    if (served > maxBytes && !aborted){
-      aborted = true;
-      try { req.unpipe(ws); } catch(e){}
-      try { req.destroy(); } catch(e){}
-      try { ws.destroy(); } catch(e){}
-      try { fs.unlink(tmpPath, function(){}); } catch(e){}
-      done({ ok:false, error:'film too large (> ' + maxMb + 'MB cap — raise FILM_MAX_MB env)' });
-    }
-  });
-  ws.on('error', function(e){ if (!aborted){ aborted = true; try { fs.unlink(tmpPath, function(){}); } catch(_e){} done({ ok:false, error:'disk write failed: ' + e.message }); } });
-  req.on('error', function(){ if (!aborted){ aborted = true; try { fs.unlink(tmpPath, function(){}); } catch(_e){} } });
-  ws.on('finish', function(){
-    if (aborted) return;
-    if (served < 10240){ try { fs.unlink(tmpPath, function(){}); } catch(_e){} return done({ ok:false, error:'file too small to be a film (' + served + 'B) — junk gate' }); }
-    try {
-      fs.renameSync(tmpPath, finalPath);
-      const idx = loadFilmsIndex();
-      idx[file] = { title: (nm || file).replace(/\.(mp4|webm|mov)$/i, ''), size: served, ts: Date.now() };
-      saveFilmsIndex(idx);
-      done({ ok:true, file: file, size: served, url: mediaFileUrl(req, file), note: 'Saved STREAMED to disk (no RAM buffer) — the 24h sweep applies, so share it soon.' });
-    } catch(e){ done({ ok:false, error:'save failed: ' + e.message }); }
-  });
-  req.pipe(ws);
-});
-app.get('/admin/film/list', function(req, res){
-  const idx = loadFilmsIndex();
-  const films = listFilmFiles().map(f => {
-    const meta = idx[f.file] || {};
-    return { file: f.file, title: meta.title || f.file, size: f.size,
-      mb: Math.round(f.size / 1048576 * 10) / 10,
-      ageHours: Math.round((Date.now() - f.mtime) / 3600000 * 10) / 10,
-      shared: meta.shared || {}, url: mediaFileUrl(req, f.file) };
-  });
-  res.json({ ok:true, films, note: 'media cache sweeps files after 24h — share or re-upload' });
-});
-app.post('/admin/film/share', async function(req, res){
-  const body = req.body || {};
-  const file = path.basename(String(body.file || ''));
-  const filePath = path.join(MEDIA_DIR, file);
-  if (!/_film_.*\.(mp4|webm|mov)$/i.test(file) || !fs.existsSync(filePath))
-    return res.json({ ok:false, error:'unknown film file — GET /admin/film/list first' });
-  const targets = Array.isArray(body.targets) && body.targets.length
-    ? body.targets.map(t => String(t).toLowerCase()) : [];
-  if (!targets.length) return res.json({ ok:false, error:'no targets — real ones: whatsapp, youtube, twitter' });
-  const title = String(body.title || '').trim().slice(0, 100) || file.replace(/_film_[a-f0-9]+/i, '').replace(/\.(mp4|webm|mov)$/i, '');
-  const caption = String(body.caption || '').trim().slice(0, 900);
-  const idx = loadFilmsIndex();
-  idx[file] = idx[file] || { title, size: fs.statSync(filePath).size, ts: Date.now() };
-  idx[file].shared = idx[file].shared || {};
-  const results = [];
-  for (const t of targets) {
-    if (t === 'whatsapp') {
-      const jid = String(body.jid || videoScheduler.getGroup() || '');
-      if (!jid) { results.push({ target:t, ok:false, error:'no WhatsApp target — pass jid or set the main group first (!sched here)' }); continue; }
-      try {
-        await sendMediaUrl(jid, mediaFileUrl(req, file), { kind:'video', mimetype:'video/mp4', caption: caption || ('🎬 ' + title) });
-        idx[file].shared.whatsapp = Date.now();
-        results.push({ target:t, ok:true, detail:'video bytes sent to ' + jid });
-      } catch(e){ results.push({ target:t, ok:false, error:e.message }); }
-    } else if (t === 'youtube') {
-      try {
-        const yt = multiPlatform.platforms.youtube;
-        const r = await yt.uploadVideo({ videoPath: filePath, title,
-          description: caption || ('Educational film: ' + title),
-          visibility: String(body.visibility || 'public') });
-        if (r && r.success) { idx[file].shared.youtube = Date.now(); results.push({ target:t, ok:true, detail:'Studio upload done — check YouTube Studio to publish/verify' }); }
-        else results.push({ target:t, ok:false, error:(r && r.error) || 'upload failed' });
-      } catch(e){ results.push({ target:t, ok:false, error:e.message }); }
-    } else if (t === 'twitter') {
-      try {
-        const tw = multiPlatform.platforms.twitter;
-        const r = await tw.tweet(caption || ('🎬 ' + title), filePath);
-        if (r && r.success) { idx[file].shared.twitter = Date.now(); results.push({ target:t, ok:true, detail:'tweet posted with the film attached' }); }
-        else results.push({ target:t, ok:false, error:(r && r.error) || 'tweet failed' });
-      } catch(e){ results.push({ target:t, ok:false, error:e.message }); }
-    } else if (t === 'facebook') {
-      results.push({ target:t, ok:false, error:'honest limitation: the Facebook module posts TEXT only (no native video upload path) — share via WhatsApp/YouTube/Twitter' });
-    } else {
-      results.push({ target:t, ok:false, error:'unknown target — whatsapp, youtube, twitter' });
-    }
-  }
-  saveFilmsIndex(idx);
-  res.json({ ok: results.some(r => r.ok), file, results });
 });
 
 /* ═══ v81: Free API Keys — no signup needed ═══ */

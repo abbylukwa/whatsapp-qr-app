@@ -73,31 +73,40 @@ function nextQuery(kind){
     return q;
 }
 
-/* ── one kind's delivery: search → send one-by-one → item count ── */
+/* ── one kind's delivery: search → send one-by-one → item accounting ──
+ * v93.2.3 ACCOUNTING FIX — sendImageSafe/sendGifSafe RESOLVE false on a
+ * failed download/send (they log 'image skip: …' and return; they do not
+ * throw), so the old sent++ counted ATTEMPTS, not deliveries — the cycle
+ * summary could say "→ 4 item(s)" when zero bytes reached WhatsApp. Now
+ * every candidate's boolean result is counted and the cycle line reports
+ * candidates / sent / failed — every item accounted for in the logs. */
 async function deliverKind(kind, q, jid){
-    let sent = 0;
+    let sent = 0, failed = 0, candidates = 0;
     if (kind === 'image'){
         const r = await deps.searchImage(q, null);
         const urls = ((r && r.images) || []).slice(0, PICS_PER_CYCLE);
+        candidates = urls.length;
         for (const u of urls){
-            try { await deps.sendImage(jid, u, '♾ ' + q); sent++; }
-            catch (e) { log('warn', 'pic send failed: ' + e.message); }
+            try { if (await deps.sendImage(jid, u, '♾ ' + q)) sent++; else failed++; }
+            catch (e) { failed++; log('warn', 'pic send threw: ' + e.message); }
         }
     } else if (kind === 'gif'){
         const r = await deps.searchGif(q, null);
         const urls = ((r && r.gifs) || []).slice(0, GIFS_PER_CYCLE);
+        candidates = urls.length;
         for (const u of urls){
-            try { await deps.sendGif(jid, u, '♾ ' + q); sent++; }
-            catch (e) { log('warn', 'gif send failed: ' + e.message); }
+            try { if (await deps.sendGif(jid, u, '♾ ' + q)) sent++; else failed++; }
+            catch (e) { failed++; log('warn', 'gif send threw: ' + e.message); }
         }
     } else {
         const vid = await deps.searchVideo(q, null);
-        if (vid && vid.ok && vid.mediaUrl){
-            await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60));
-            sent++;
+        candidates = (vid && vid.ok && vid.mediaUrl) ? 1 : 0;
+        if (candidates){
+            try { if (await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60))) sent++; else failed++; }
+            catch (e) { failed++; log('warn', 'video send threw: ' + e.message); }
         }
     }
-    return sent;
+    return { sent, failed, candidates };
 }
 
 /* ── one cycle: pick kind → pick query → search → send one-by-one ── */
@@ -115,23 +124,36 @@ async function dropOnce(){
     const kind = KIND_CYCLE[state.cycleIdx % KIND_CYCLE.length];
     const q = nextQuery(kind);
     const t0 = Date.now();
-    let sent = 0, usedKind = kind, usedQ = q;
+    let sent = 0, failed = 0, candidates = 0, usedKind = kind, usedQ = q;
     try {
-        sent = await deliverKind(kind, q, jid);
+        /* v93.2.3: the cycle accounts for EVERYTHING in the log — target,
+         * media-gate state, kind, query, then candidates/sent/failed. When
+         * the memory media gate is closed the cycle stands down WITHOUT
+         * burning searches, and says so. */
+        const gateOpen = (typeof deps.mediaGateOpen === 'function') ? deps.mediaGateOpen() : true;
+        log('info', 'cycle ' + state.cycleIdx + ' starting — [' + kind + '] "' + q + '" → ' + (getGroupNameSafe() || jid) + ' · media gate ' + (gateOpen ? 'OPEN' : 'CLOSED (memory guard)'));
+        if (!gateOpen){
+            state.lastDrop = { kind, query: q, sent: 0, ts: Date.now(), ms: 0, note: 'media gate closed' };
+            log('warn', 'cycle ' + state.cycleIdx + ' stood down — media gate closed (memory guard); downloads resume when the gate reopens');
+            return;
+        }
+        const r1 = await deliverKind(kind, q, jid);
+        sent = r1.sent; failed = r1.failed; candidates = r1.candidates;
         /* v93.2.2 EMPTY-POOL FALLBACK — the sim found gif slots starving
          * (1 of N alive → every 3rd cycle dropped 0 and the stream broke).
          * A kind whose search yields NOTHING is substituted by the NEXT
          * kind's drop, so every cycle delivers something to the group. */
-        if (!sent){
+        if (!candidates){
             const altKind = KIND_CYCLE[(state.cycleIdx + 1) % KIND_CYCLE.length];
             const altQ = nextQuery(altKind);
             log('warn', '[' + kind + '] "' + q + '" came back empty — substituting [' + altKind + '] "' + altQ + '"');
             usedKind = altKind; usedQ = altQ;
-            sent = await deliverKind(altKind, altQ, jid);
+            const r2 = await deliverKind(altKind, altQ, jid);
+            sent += r2.sent; failed += r2.failed; candidates += r2.candidates;
         }
         state.totalDrops++;
-        state.lastDrop = { kind: usedKind, query: usedQ, sent, ts: Date.now(), ms: Date.now() - t0 };
-        log(sent ? 'success' : 'warn', 'cycle ' + state.cycleIdx + ' [' + usedKind + '] "' + usedQ + '" → ' + sent + ' item(s) in ' + Math.round((Date.now() - t0) / 1000) + 's');
+        state.lastDrop = { kind: usedKind, query: usedQ, sent, failed, candidates, ts: Date.now(), ms: Date.now() - t0 };
+        log(sent ? 'success' : 'warn', 'cycle ' + state.cycleIdx + ' [' + usedKind + '] "' + usedQ + '" — candidates: ' + candidates + ' · sent: ' + sent + ' · failed: ' + failed + ' · ' + Math.round((Date.now() - t0) / 1000) + 's');
     } catch (e) {
         log('warn', 'cycle failed (' + kind + ' "' + q + '"): ' + e.message);
     } finally {
@@ -140,6 +162,12 @@ async function dropOnce(){
         busy = false;
         scheduleNext();
     }
+}
+
+/* group name for the cycle log — deps.log is the only channel, so read the
+ * name through the optional deps.targetName() and fall back to the JID */
+function getGroupNameSafe(){
+    try { return (typeof deps.targetName === 'function') ? (deps.targetName() || null) : null; } catch (e) { return null; }
 }
 
 function scheduleNext(extraMs){

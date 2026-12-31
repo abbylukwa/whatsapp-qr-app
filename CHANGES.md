@@ -1,3 +1,37 @@
+## v93.4.0 — "RADAR: THE FIREHOSE BECOMES THE GROUP'S SEARCH ENGINE"
+### WHY: the boss: "in my group i also want the group members to benefit more
+### like search group links or search anything … the bot is supposed to have
+### group name, link and senders phonenumber in searches." The number is a
+### MASS-RECEIVING account (782 invite links + ~600 ads received in 4 months)
+### — every DM the blackout drops was pure wasted value. Radar eats that
+### firehose instead: links, channels, wa.me, ads WITH advertiser numbers.
+### Seeded by mining all 117 chat exports from the boss's upload (75,806
+### messages, verified counts: 783 links · 596 ads · 54 vCards · 120 channels).
+
+1. NEW MODULE radar.js — searchable index of everything the number receives:
+   data/radar/{links,ads,contacts,channels}.json seeds (shipped) + live.json
+   (grows forever, capped 5000, rolling). Deterministic search: Shona↔English
+   trade dictionary (imba→house, magetsi→electricity, mabhero→bales, basa→job,
+   mari→money/loan, motokari→car) + category ranking + recency + dedupe.
+   Every hit shows the sender's phone number (boss spec) with optional
+   masking for members. No AI bytes — regex engine, instant, ban-safe.
+2. LIVE HARVEST (2 hooks): the DM blackout block harvests BEFORE the message
+   dies (the firehose), and every post in an ALLOWED group feeds the index
+   (invite links, channels, wa.me, ad-shaped messages = keyword + contact).
+   Members contribute to the engine just by chatting.
+3. MEMBER SEARCH: .search <anything> (also .find) now searches the whole
+   index FIRST (was: this group's messages + last 500 links only); the old
+   group-archive scan stays as fallback. .links shows the full index
+   (most-shared first, with sharers). Shona examples added to member help.
+4. ADMIN: !radar status|on|off|mask on/off|search <q> — full numbers for the
+   boss even with masking on. !status card gains Radar + Music-drops lines
+   (music drops = new-releases-only gate counters, per the v93.0 boss rule).
+5. PANEL: 📡 Radar card (status, search box, mask toggle) + GET/POST
+   /admin/radar (aliased /api/radar).
+6. BUG FIX: /api/join-state was registered under /api/ only, but the panel
+   api() helper calls /admin/<name> — the Join Batches card 404'd silently.
+   Both paths now answer (app.get(['/api/join-state','/admin/join-state'])).
+
 ## v92.9.43 — "EXIT-134 KILLED: THE BOT DIES BY ITS OWN HAND, CLEANLY, BEFORE V8 CAN ABORT"
 ### WHY: Render emailed "error 134" (process SIGABRT). 134 = V8's own death:
 ### "FATAL ERROR: Reached heap limit Allocation failed — JavaScript heap out of

@@ -1449,6 +1449,18 @@ musicDrops.init({
   })
 });
 
+/* ═══ v93.4.0 RADAR — the boss: "make use of that [the firehose] for my
+ * group members to benefit — search group links or search anything …
+ * group name, link and sender's phonenumber in searches."
+ * The mass-receiving number's DM spam + group posts feed a searchable
+ * index (links, channels, wa.me, ads WITH advertiser numbers, vCards).
+ * Members: .search <anything> (Shona↔English dictionary built in) —
+ * deterministic, no AI bytes, ban-safe. Admin: !radar status|on|off|
+ * mask on/off|search <q> · panel: /admin/radar card. Seeds from the
+ * boss's chat exports: 783 links · ~600 ads · 54 contacts · 120 channels. ═══ */
+const radar = require('./radar');
+radar.init({ log: pushLog });
+
 /* ═══ v93.1 ADMIN TUTORIAL — the boss: "the bot is supposed to tell the
  * admin how everything works and test it." The tutorial card goes to the
  * ADMIN'S DM (outbound — the inbound DM blackout does not apply), then the
@@ -6838,6 +6850,7 @@ function groupHelpText(){
   return '🤖 *SEARCHER BOT — HOW TO USE*\n\n'
     + '🔍 *Search this group* — everything posted here is searchable:\n'
     + '      .search houses   ·   .search <any words>\n'
+    + '      Shona works too: .search magetsi / imba / mabhero / basa\n'
     + '      .links — every group invite link I have seen\n\n'
     + '🎵 *Music* —   .play <artist - song> mp3   (mp4 = video)\n'
     + '🎬 *Videos* —  .play <name> mp4  ·  .nsfw.play <name>\n'
@@ -7592,6 +7605,38 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply(rows.length ? 'AI providers:\n' + rows.join('\n') : 'No AI providers configured — add API_1=<key> in env.');
       break;
     }
+    /* ═══ v93.4.0 RADAR — firehose search engine, boss controls ═══
+     * !radar            → index status card
+     * !radar on|off     → live harvest + member .search gate
+     * !radar mask on|off→ member results mask advertiser numbers
+     * !radar search <q> → full-number search (boss always sees full) ═══ */
+    case 'radar': {
+      const sub = (args[1] || '').toLowerCase();
+      if (sub === 'on'){
+        radar.setEnabled(true);
+        await reply('📡 RADAR ON — live harvest + member .search are live. Members: .search <anything>.');
+        break;
+      }
+      if (sub === 'off'){
+        radar.setEnabled(false);
+        await reply('📡 RADAR OFF — no harvesting, member .search falls back to this group\'s archive only.');
+        break;
+      }
+      if (sub === 'mask'){
+        const v = (args[2] || '').toLowerCase() !== 'off';
+        radar.setMask(v);
+        await reply('📞 Radar masking ' + (v ? 'ON — members see +263 71 *** *** (you still see full numbers)' : 'OFF — members see full advertiser numbers'));
+        break;
+      }
+      if (sub === 'search' || sub === 'find'){
+        const q = args.slice(2).join(' ').trim();
+        if (!q){ await reply('Usage: !radar search houses'); break; }
+        await reply(radar.search(q, { admin: true }).text);
+        break;
+      }
+      await reply(radar.card());
+      break;
+    }
     case 'status': case 'diag': {
       const s = jobs.stats(); const f = focus.stats(); resetDailyStats(); const st = dailyStats;
       await reply([
@@ -7608,6 +7653,8 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         'Admin active: '+(isAdminActive()?'YES':'no'),
         '','Today','DM: '+st.dmsReplied+' Media: '+(st.picsSent+st.videosSent),
         'Scraper: '+(st.scraperSearches+st.scraperGifs+st.scraperDownloads+st.scraperMusic+st.scraperVideos),
+        'Radar: '+(function(){ try { const r = radar.status(); return (r.enabled?'ON':'OFF') + ' — ' + r.seeds.links + ' links · ' + r.seeds.ads + ' ads · ' + r.seeds.channels + ' channels · ' + r.live + ' live'; } catch(e){ return '?'; } })(),
+        'Music drops: '+(function(){ try { const m = musicDrops.status(); return (m.totalDrops||0) + ' sent · ' + (m.skippedNoNew||0) + ' skipped (new-releases-only gate)'; } catch(e){ return '?'; } })(),
         'Reads: '+st.readsSent+' Typings: '+st.typingsSent,
         'Broadcasts: '+st.broadcastsSent+' Deletes: '+st.deletesDone,
         '','Admin LIDs: '+([...adminLids].join(', ')||'none')
@@ -9160,6 +9207,11 @@ async function handleMessage(msg){
         : _m?.documentMessage ? 'document' : (_m?.audioMessage || _m?.pttMessage) ? 'audio'
         : _m?.stickerMessage ? 'sticker' : '';
       const _dmAdmin = isAdminSender(msg, _dmSender);
+      /* v93.4.0 RADAR — the DM firehose feeds the search index even in
+       * blackout: links, channels, wa.me and ad-shaped messages with the
+       * sender's number are all harvested BEFORE the message dies. The
+       * mass-receiving account turns its spam into the group's engine. */
+      try { if (_dmText) radar.harvest(chatJid, _dmSender, _dmText, { source: 'dm' }); } catch(_rE){}
       pushLiveMessage({ id:'dmin-'+Date.now(), ts:new Date().toISOString(), chatJid, chatType:'dm',
         senderJid: _dmSender, senderName: msg.pushName || 'unknown', phone: '***', lid: extractLid(msg, _dmSender) || '-',
         text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ DM blackout — bot stays quiet by your rule (v92.9.8)',
@@ -9715,6 +9767,12 @@ async function handleMessage(msg){
     return;
   }
 
+  /* ═══ v93.4.0 RADAR LIVE HARVEST — every post in an allowed group feeds
+   * the index: invite links, channels, wa.me, ads with contact numbers.
+   * The boss's "members contribute" rule — the group grows its own
+   * search engine just by chatting. Admin + member posts both count. ═══ */
+  try { if (text) radar.harvest(chatJid, senderJid, text, { source: 'group', group: getGroupName(chatJid) }); } catch(_rE){}
+
   /* ═══ v92.9.6b REQUEST-ACTIVATION — THE BOSS'S GROUP SWITCH ═══
    * "activation only me … the activation is obviously something like
    * nsfw.play…… or play song or !help". The switches are EXACTLY the
@@ -9947,21 +10005,34 @@ async function handleMessage(msg){
       }
       /* ═══ v93.0 GROUP ARCHIVE SEARCH — .search / .find / .links ═══
        * The boss: "a person can search anything like group links, houses
-       * which might be posted, word search, search messages." Searches the
-       * stored messages of THIS group + every saved invite link.
-       * Deterministic — runs before the brain, no AI needed. ═══ */
+       * which might be posted, word search, search messages."
+       * v93.4.0: RADAR runs FIRST — the whole firehose index (783+ links,
+       * ~600 ads with advertiser numbers, channels, contacts, live
+       * harvest) with the Shona↔English dictionary; the old group-archive
+       * scan stays as the fallback. Deterministic — before the brain. ═══ */
       {
         const _sm = /^([.!])(search|find|links|grouplinks)\b[ \t]*([\s\S]*)$/i.exec(String(text || '').trim());
         if (_sm){
           const _cmdName = _sm[2].toLowerCase();
           if (_cmdName === 'links' || _cmdName === 'grouplinks'){
+            if (radar.isEnabled()){
+              await sendBuffer(chatJid, { text: radar.linksSummary() }, 3, 'slow', 'group', true);
+              return;
+            }
             await sendBuffer(chatJid, { text: linksArchiveSummary() }, 3, 'slow', 'group', true);
             return;
           }
           const _sq = _sm[3].trim().slice(0, 120);
           if (!_sq){
-            await sendBuffer(chatJid, { text: '🔍 Usage: .search <word(s)>\nExample: .search houses\nAlso: .links — every group invite link I have seen.' }, 3, 'slow', 'group', true);
+            await sendBuffer(chatJid, { text: '🔍 Usage: .search <word(s)>\nExamples: .search houses · .search magetsi · .search bales\nAlso: .links — every group invite link I have seen.' }, 3, 'slow', 'group', true);
             return;
+          }
+          if (radar.isEnabled()){
+            const _rs = radar.search(_sq);
+            if (_rs.n > 0){
+              await sendBuffer(chatJid, { text: _rs.text }, 3, 'slow', 'group', true);
+              return;
+            }
           }
           await sendBuffer(chatJid, { text: searchGroupArchive(chatJid, _sq) }, 3, 'slow', 'group', true);
           return;
@@ -11758,6 +11829,18 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 </div>
 <div id="joinOut" style="margin-top:6px;font-size:11px;color:#d29922"></div>
 </div>
+<div class="card"><h2>📡 Radar <span id="radarBadge" style="font-size:10px;padding:2px 8px;border-radius:10px;background:#30363d;color:#8b949e">?</span></h2>
+<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">The firehose search engine — every link, channel and ad (with advertiser numbers) the number receives feeds the index. Members search with <b>.search</b> in activated groups (Shona works: magetsi, imba, mabhero).</div>
+<div class="row"><span>Index</span><span class="val" id="radarIdx" style="font-size:11px">-</span></div>
+<div class="row"><span>Live harvest</span><span class="val" id="radarLive">-</span></div>
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+<input id="radarQ" placeholder="houses · magetsi · bales · job" style="flex:1;min-width:140px;background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:4px 8px;font-family:inherit;font-size:11px">
+<button class="primary" onclick="radarGo()">🔍 Search</button>
+<button onclick="loadRadar()">🔄</button>
+<button onclick="radarToggleMask()">📞 Mask: <span id="radarMaskState">?</span></button>
+</div>
+<div id="radarOut" style="margin-top:6px;font-size:11px;white-space:pre-wrap;max-height:260px;overflow:auto"></div>
+</div>
 <div class="card"><h2>AI Pool</h2><div id="aiList" style="font-size:12px;line-height:1.7"></div>
 <div style="margin-top:8px"><button onclick="testAI()">Test AI Pool</button><span style="font-size:10px;color:#8b949e;margin-left:8px">tasks round-robin across every healthy API</span></div></div>
 
@@ -12246,7 +12329,18 @@ var run=r.run||{};$('joinRun').textContent='joined '+(run.joined||0)+' · failed
 async function setJoin(v){try{$('joinOut').textContent=v?'activating…':'deactivating…';var r=await api('join-state','POST',{active:v});
 $('joinOut').textContent=r.ok?(v?'▶ JOIN ACTIVATED — batches of '+(r.batchSize||5)+' will run until the queue is done':'⏸ Join deactivated — queued links are parked'):'error: '+(r.error||'?');
 loadJoinState();}catch(e){$('joinOut').textContent='error: '+e.message;}}
-refresh();logs();msgs();loadSessionBackup();loadMediaCache();loadJoinState();setInterval(refresh,5000);setInterval(loadJoinState,15000);
+/* v93.4.0 RADAR — panel search + stats for the firehose index */
+var radarMaskOn=false;
+async function loadRadar(){try{var r=await api('radar');if(!r||!r.ok)return;var s=r.status;
+var b=$('radarBadge');b.textContent=s.enabled?'ON':'OFF';b.style.background=s.enabled?'#1a3a2a':'#30363d';b.style.color=s.enabled?'#3fb950':'#8b949e';
+$('radarIdx').textContent=(s.seeds.links||0)+' links · '+(s.seeds.ads||0)+' ads · '+(s.seeds.channels||0)+' channels · '+(s.seeds.contacts||0)+' contacts';
+$('radarLive').textContent=(s.live||0)+' live (+'+(s.harvested.today||0)+' today)';
+radarMaskOn=!!s.mask;$('radarMaskState').textContent=s.mask?'ON':'OFF';}catch(e){}}
+async function radarGo(){try{var q=$('radarQ').value.trim();if(!q){$('radarOut').textContent='Type a word first (houses, magetsi, bales, job…)';return;}
+$('radarOut').textContent='searching…';var r=await api('radar?q='+encodeURIComponent(q));
+$('radarOut').textContent=(r&&r.ok&&r.result)?r.result.text:'error: '+((r&&r.error)||'?');}catch(e){$('radarOut').textContent='error: '+e.message;}}
+async function radarToggleMask(){try{var r=await api('radar','POST',{mask:!radarMaskOn});if(r&&r.ok)radarMaskOn=!!(r.status&&r.status.mask);$('radarMaskState').textContent=radarMaskOn?'ON':'OFF';loadRadar();}catch(e){}}
+refresh();logs();msgs();loadSessionBackup();loadMediaCache();loadJoinState();loadRadar();setInterval(refresh,5000);setInterval(loadJoinState,15000);setInterval(loadRadar,15000);
 /* ═══ v71.2 Post Scheduler UI — v71.1 shipped a FATAL panel bug here: the
  * \' escapes were eaten by the server-side template literal, so the served
  * script had raw quotes inside a single-quoted string → SyntaxError → the
@@ -12922,20 +13016,42 @@ app.get('/api/status', function(req,res){ res.json({
   adminLids: [...adminLids], ai: { active: activeProvider, providers: providerReport }
 }); });
 
-/* ═══ v93.3.0 JOIN SWITCH — the panel toggle for the join batches ═══
+/* ═══ v93.3.0 JOIN SWITCH — the panel toggle for the join batches
+ * v93.4.0 FIX: the panel api() helper calls /admin/<name> but these were
+ * only registered under /api/ — the Join Batches card 404'd silently.
+ * Both paths now answer. ═══
  * GET  /api/join-state → current switch + queue + run stats
  * POST /api/join-state { "active": true|false } → flip the switch */
-app.get('/api/join-state', function(req, res){
+app.get(['/api/join-state', '/admin/join-state'], function(req, res){
   res.json({ ok: true, active: joinActive, batchSize: JOIN_BATCH_SIZE, queue: joinQueue.length, queueMax: JOIN_QUEUE_MAX,
              run: joinRunStats, nextInMs: Math.max(0, joinNextActionAt - Date.now()),
              hours: JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END, dailyCap: JOIN_MAX_PER_DAY });
 });
-app.post('/api/join-state', function(req, res){
+app.post(['/api/join-state', '/admin/join-state'], function(req, res){
   try {
     const b = req.body || {};
     if (typeof b.active !== 'boolean') return res.status(400).json({ ok: false, error: 'send { "active": true } or { "active": false }' });
     setJoinActive(b.active, 'panel');
     res.json({ ok: true, active: joinActive, queue: joinQueue.length, run: joinRunStats });
+  } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
+});
+
+/* ═══ v93.4.0 RADAR — firehose search engine panel API
+ * GET  /admin/radar            → index status (badge + card data)
+ * GET  /admin/radar?q=<words>  → search the index (masked numbers)
+ * POST /admin/radar { "enabled"?: bool, "mask"?: bool } → toggles ═══ */
+app.get(['/api/radar', '/admin/radar'], function(req, res){
+  const q = String(req.query.q || '').trim();
+  if (q) return res.json({ ok: true, result: radar.search(q.slice(0, 120)) });
+  res.json({ ok: true, status: radar.status() });
+});
+app.post(['/api/radar', '/admin/radar'], function(req, res){
+  try {
+    const b = req.body || {};
+    if (typeof b.enabled === 'boolean') radar.setEnabled(b.enabled);
+    if (typeof b.mask === 'boolean') radar.setMask(b.mask);
+    pushLog('info', 'radar', 'panel set enabled=' + radar.isEnabled() + ' mask=' + radar.status().mask);
+    res.json({ ok: true, status: radar.status() });
   } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
 });
 

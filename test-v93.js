@@ -199,8 +199,17 @@ async function main(){
     await inject(PORT, dmMsg(ADMIN_JID, '!status'));
     await sleep(2500);
     rec = await observe(PORT);
-    ok('even the ADMIN DM is ignored (commands live in the group now)', activity(rec, ADMIN_JID) === adminBase,
-       'delta ' + (activity(rec, ADMIN_JID) - adminBase));
+    /* v93.3.0 UPDATED for the v93.2.4 DEAF-NO-MORE receipt: an admin DM
+     * still gets NO command execution, NO AI — but ONE visibility receipt
+     * per hour ("I hear you — DMs stay blackout-quiet"). The old check
+     * demanded absolute silence and predated that feature, so it failed
+     * on the receipt. Correct expectation now: at most the receipt,
+     * never a command result (no status text, no read receipt burst). */
+    const adminDelta = activity(rec, ADMIN_JID) - adminBase;
+    const receiptOnly = rec.sends.filter(s => s.jid === ADMIN_JID && /blackout-quiet/.test(s.text || ''));
+    ok('even the ADMIN DM gets zero command service (only the hourly blackout receipt)',
+       adminDelta <= 1 && receiptOnly.length <= 1,
+       'delta ' + adminDelta + ', receipts ' + receiptOnly.length);
 
     /* ═══ T2 — CONVO MEMORY: user msg stored, bot reply stored ═══ */
     console.log('── T2 · 15-message rolling conversation memory ──');

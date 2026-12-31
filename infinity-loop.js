@@ -82,11 +82,16 @@ function nextQuery(kind){
  * candidates / sent / failed — every item accounted for in the logs. */
 async function deliverKind(kind, q, jid){
     let sent = 0, failed = 0, candidates = 0;
+    /* v93.3.0 OFF-MEANS-OFF — !infinity off stops the in-flight album at
+     * the next item boundary, not after it. The loop re-checks the switch
+     * before every single send. */
+    if (!state.enabled) return { sent: 0, failed: 0, candidates: 0 };
     if (kind === 'image'){
         const r = await deps.searchImage(q, null);
         const urls = ((r && r.images) || []).slice(0, PICS_PER_CYCLE);
         candidates = urls.length;
         for (const u of urls){
+            if (!state.enabled){ log('info', 'OFF mid-album — ' + (urls.length - urls.indexOf(u)) + ' item(s) cancelled'); break; }
             try { if (await deps.sendImage(jid, u, '♾ ' + q)) sent++; else failed++; }
             catch (e) { failed++; log('warn', 'pic send threw: ' + e.message); }
         }
@@ -95,29 +100,35 @@ async function deliverKind(kind, q, jid){
         const urls = ((r && r.gifs) || []).slice(0, GIFS_PER_CYCLE);
         candidates = urls.length;
         for (const u of urls){
+            if (!state.enabled){ log('info', 'OFF mid-album — gif item cancelled'); break; }
             try { if (await deps.sendGif(jid, u, '♾ ' + q)) sent++; else failed++; }
             catch (e) { failed++; log('warn', 'gif send threw: ' + e.message); }
         }
     } else {
-        const vid = await deps.searchVideo(q, null);
-        candidates = (vid && vid.ok && vid.mediaUrl) ? 1 : 0;
-        if (candidates){
-            try { if (await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60))) sent++; else failed++; }
-            catch (e) { failed++; log('warn', 'video send threw: ' + e.message); }
+        if (state.enabled){
+            const vid = await deps.searchVideo(q, null);
+            candidates = (vid && vid.ok && vid.mediaUrl) ? 1 : 0;
+            if (candidates){
+                try { if (await deps.sendVideo(jid, vid, '♾ ' + q + ' — ' + (vid.title || '').slice(0, 60))) sent++; else failed++; }
+                catch (e) { failed++; log('warn', 'video send threw: ' + e.message); }
+            }
         }
     }
     return { sent, failed, candidates };
 }
 
-/* ── one cycle: pick kind → pick query → search → send one-by-one ── */
-async function dropOnce(){
+/* ── one cycle: pick kind → pick query → search → send one-by-one ──
+ * v93.3.0: dropOnce(targetJid?) — a media-on-join drop passes the group
+ * that just gained members (main group OR any joined group); the regular
+ * timer tick passes nothing and keeps the pinned main-group focus. */
+async function dropOnce(targetJid){
     if (!deps) return;
     if (!state.enabled){ log('info', 'disabled — cycle skipped'); return; }
     if (busy){ log('info', 'previous cycle still sending — skipped this tick'); return; }
-    const jid = deps.targetGroup();
+    const jid = (targetJid && String(targetJid).endsWith('@g.us')) ? targetJid : deps.targetGroup();
     if (!jid || !deps.isActiveGroup(jid)){
         log('warn', 'target group not activated — cycle skipped (nothing leaves the focus)');
-        scheduleNext();
+        if (!targetJid) scheduleNext();
         return;
     }
     busy = true;
@@ -131,7 +142,7 @@ async function dropOnce(){
          * the memory media gate is closed the cycle stands down WITHOUT
          * burning searches, and says so. */
         const gateOpen = (typeof deps.mediaGateOpen === 'function') ? deps.mediaGateOpen() : true;
-        log('info', 'cycle ' + state.cycleIdx + ' starting — [' + kind + '] "' + q + '" → ' + (getGroupNameSafe() || jid) + ' · media gate ' + (gateOpen ? 'OPEN' : 'CLOSED (memory guard)'));
+        log('info', 'cycle ' + state.cycleIdx + ' starting — [' + kind + '] "' + q + '" → ' + (getGroupNameSafe(jid) || jid) + ' · media gate ' + (gateOpen ? 'OPEN' : 'CLOSED (memory guard)'));
         if (!gateOpen){
             state.lastDrop = { kind, query: q, sent: 0, ts: Date.now(), ms: 0, note: 'media gate closed' };
             log('warn', 'cycle ' + state.cycleIdx + ' stood down — media gate closed (memory guard); downloads resume when the gate reopens');
@@ -160,14 +171,17 @@ async function dropOnce(){
         state.cycleIdx++;
         saveState();
         busy = false;
-        scheduleNext();
+        if (!targetJid) scheduleNext();   /* join-triggered drops never re-arm the timer */
     }
 }
 
-/* group name for the cycle log — deps.log is the only channel, so read the
- * name through the optional deps.targetName() and fall back to the JID */
-function getGroupNameSafe(){
-    try { return (typeof deps.targetName === 'function') ? (deps.targetName() || null) : null; } catch (e) { return null; }
+/* group name for the cycle log — deps.groupName(jid) resolves any tracked
+ * group; falls back to the pinned target's name, then the JID */
+function getGroupNameSafe(forJid){
+    try {
+        if (typeof deps.groupName === 'function'){ const n = deps.groupName(forJid); if (n) return n; }
+        return (typeof deps.targetName === 'function') ? (deps.targetName() || null) : null;
+    } catch (e) { return null; }
 }
 
 function scheduleNext(extraMs){

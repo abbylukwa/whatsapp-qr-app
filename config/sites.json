@@ -99,13 +99,6 @@
    "category": "persian"
   },
   {
-   "name": "persian-img-imagefap",
-   "url": "https://www.imagefap.com/?s=persian {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "persian"
-  },
-  {
    "name": "persian-gif-xnxx-gifs",
    "url": "https://www.xnxx.com/search/persian {query} gif",
    "kind": "gifs",
@@ -183,13 +176,6 @@
    "category": "arab"
   },
   {
-   "name": "arab-img-imagefap",
-   "url": "https://www.imagefap.com/?s=arab {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "arab"
-  },
-  {
    "name": "southafrica-xvideos-southafrican",
    "url": "https://www.xvideos.com/?k=south african {query}",
    "kind": "videos",
@@ -256,20 +242,6 @@
    "name": "southafrica-xhamster-southafrican",
    "url": "https://xhamster.com/search/mzansi {query}",
    "kind": "videos",
-   "nsfw": true,
-   "category": "southafrica"
-  },
-  {
-   "name": "southafrica-img-imagefap",
-   "url": "https://www.imagefap.com/?s=south african {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "southafrica"
-  },
-  {
-   "name": "southafrica-img-sexcom (substitute)",
-   "url": "https://www.imagefap.com/?s=south african {query}",
-   "kind": "images",
    "nsfw": true,
    "category": "southafrica"
   },
@@ -347,13 +319,6 @@
    "name": "africa-pornhub-black",
    "url": "https://www.pornhub.com/video/search?search=black {query}",
    "kind": "videos",
-   "nsfw": true,
-   "category": "africa"
-  },
-  {
-   "name": "africa-img-imagefap",
-   "url": "https://www.imagefap.com/?s=african {query}",
-   "kind": "images",
    "nsfw": true,
    "category": "africa"
   },
@@ -438,13 +403,6 @@
    "name": "german-pornhub-deutsch",
    "url": "https://www.pornhub.com/video/search?search=deutsch {query}",
    "kind": "videos",
-   "nsfw": true,
-   "category": "german"
-  },
-  {
-   "name": "german-img-imagefap",
-   "url": "https://www.imagefap.com/?s=german {query}",
-   "kind": "images",
    "nsfw": true,
    "category": "german"
   },
@@ -610,13 +568,6 @@
    "category": "italian"
   },
   {
-   "name": "italian-img-imagefap",
-   "url": "https://www.imagefap.com/?s=italian {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "italian"
-  },
-  {
    "name": "italian-img-sexcom",
    "url": "https://www.sex.com/?s=italian {query}",
    "kind": "images",
@@ -697,13 +648,6 @@
    "name": "spanish-pornhub-espanol",
    "url": "https://www.pornhub.com/video/search?search=espanol {query}",
    "kind": "videos",
-   "nsfw": true,
-   "category": "spanish"
-  },
-  {
-   "name": "spanish-img-imagefap",
-   "url": "https://www.imagefap.com/?s=spanish {query}",
-   "kind": "images",
    "nsfw": true,
    "category": "spanish"
   },
@@ -792,13 +736,6 @@
    "category": "russian"
   },
   {
-   "name": "russian-img-imagefap",
-   "url": "https://www.imagefap.com/?s=russian {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "russian"
-  },
-  {
    "name": "russian-gif-xvideos-gifs",
    "url": "https://www.xvideos.com/?k=russian {query} gif",
    "kind": "gifs",
@@ -872,13 +809,6 @@
    "name": "turkish-pornhub-sikis",
    "url": "https://www.pornhub.com/video/search?search=turkish amateur {query}",
    "kind": "videos",
-   "nsfw": true,
-   "category": "turkish"
-  },
-  {
-   "name": "turkish-img-imagefap",
-   "url": "https://www.imagefap.com/?s=turkish {query}",
-   "kind": "images",
    "nsfw": true,
    "category": "turkish"
   },
@@ -1037,13 +967,6 @@
    "category": "indian"
   },
   {
-   "name": "indian-img-imagefap",
-   "url": "https://www.imagefap.com/?s=indian {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "indian"
-  },
-  {
    "name": "indian-img-sexcom",
    "url": "https://www.sex.com/?s=indian {query}",
    "kind": "images",
@@ -1128,13 +1051,6 @@
    "category": "latina"
   },
   {
-   "name": "latina-img-imagefap",
-   "url": "https://www.imagefap.com/?s=latina {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "latina"
-  },
-  {
    "name": "latina-img-sexcom",
    "url": "https://www.sex.com/?s=latina {query}",
    "kind": "images",
@@ -1210,13 +1126,6 @@
    "kind": "gifs",
    "nsfw": true,
    "category": "southafrica"
-  },
-  {
-   "name": "persian-img2-imagefap",
-   "url": "https://www.imagefap.com/?s=iranian {query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "persian"
   },
   {
    "name": "persian-gif2-xnxx-gifs",
@@ -1469,13 +1378,6 @@
    "kind": "images",
    "nsfw": true,
    "category": "persian"
-  },
-  {
-   "name": "indian-desisins-images",
-   "url": "https://desisins.com/search?q={query}",
-   "kind": "images",
-   "nsfw": true,
-   "category": "indian"
   },
   {
    "name": "indian-mmsmasala-videos",

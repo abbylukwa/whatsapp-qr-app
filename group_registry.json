@@ -1,12 +1,12 @@
-[
-  [
-    "120000000000001@g.us",
-    {
-      "subject": "Main Loadtest",
-      "size": 100,
-      "announce": false,
-      "botAdmin": true,
-      "participants": []
-    }
-  ]
-]
+{
+ "120363428275203283@g.us": {
+  "subject": "Movies",
+  "owner": null,
+  "size": 2,
+  "announce": false,
+  "restrict": false,
+  "botAdmin": false,
+  "participants": [],
+  "updatedAt": 1798740549491
+ }
+}

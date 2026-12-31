@@ -1,9 +1,8 @@
 [
-  {
-    "jid": "120000000000001@g.us",
-    "name": "Main Loadtest",
-    "joinedAt": 1798036106316,
-    "discovered": false,
-    "lastGreetedAt": 1795201060840
-  }
+ {
+  "jid": "120363428275203283@g.us",
+  "name": "Movies",
+  "joinedAt": 1798740549491,
+  "discovered": false
+ }
 ]

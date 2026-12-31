@@ -238,14 +238,23 @@ const MAIN_GROUP_FILE        = path.join(__dirname,'main_group_jid.json');
 const ADMIN_GROUP_LINK       = (process.env.ADMIN_GROUP_LINK || 'https://chat.whatsapp.com/HGW3IdVbDJyImOgp1BFqT7?s=cl&p=a&iam=2').trim();
 
 const JOIN_QUEUE_FILE    = path.join(__dirname,'join_queue.json');
+/* v93.3.0 JOIN ACTIVATION GATE — the boss: "join 5 links per time randomly
+ * until all are done but ONLY when the join is activated first". The queue
+ * collects admin links any time; the scheduler only ever joins while
+ * joinActive is true (!join on / panel toggle). Persisted so a restart
+ * keeps the switch exactly where the boss left it. */
+const JOIN_ACTIVE_FILE   = path.join(__dirname,'data','join-active.json');
+const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '5', 10));
 const JOIN_MAX_PER_DAY       = 15;
 const JOIN_ACTIVE_HOUR_START = 8;
 const JOIN_ACTIVE_HOUR_END   = 22;
 const JOIN_MIN_GAP_MS        = 25 * 60 * 1000;
 const JOIN_MAX_GAP_MS        = 75 * 60 * 1000;
-/* FIX/FEATURE: queue size was hardcoded 30 — now env-tunable, default 60
- * ("add more things in the queue") */
-const JOIN_QUEUE_MAX         = Math.max(10, parseInt(process.env.JOIN_QUEUE_MAX || '60', 10));
+/* FIX/FEATURE: queue size was hardcoded 30, then 60 — v93.3.0 default 900
+ * because the boss shipped a 782-link chat export to join "until all are
+ * done" (at the ban-safe 15/day policy cap that is a ~52-day run). Still
+ * env-tunable: JOIN_QUEUE_MAX on Render overrides this. */
+const JOIN_QUEUE_MAX         = Math.max(10, parseInt(process.env.JOIN_QUEUE_MAX || '900', 10));
 
 const JOINED_GROUPS_FILE = path.join(__dirname,'joined_groups.json');
 const PENDING_FILE       = path.join(__dirname,'pending_requests.json');
@@ -879,6 +888,28 @@ let lastStatusChangeAt = Date.now();  // stuck-connect detection
 const aiFailStreak = {};              // provider name -> consecutive failures
 
 let joinQueue=[], joinInProgress=false, lastJoinAt=0;
+let joinActive=false;                  /* v93.3.0 activation gate (default OFF) */
+let joinRunStats = { startedAt:0, joined:0, failed:0, done:false };  /* per-activation run report */
+function loadJoinActive(){
+  try { if (fs.existsSync(JOIN_ACTIVE_FILE)){
+    const s = JSON.parse(fs.readFileSync(JOIN_ACTIVE_FILE,'utf8')) || {};
+    joinActive = !!s.active; joinRunStats = s.runStats || joinRunStats;
+    if (joinActive) pushLog('info','join','join was left ACTIVATED before restart — ' + joinQueue.length + ' link(s) queued, scheduler armed');
+  } } catch(e){}
+}
+function saveJoinActive(){
+  try { fs.mkdirSync(path.dirname(JOIN_ACTIVE_FILE),{recursive:true});
+    fs.writeFileSync(JOIN_ACTIVE_FILE, JSON.stringify({ active:joinActive, runStats:joinRunStats }, null, 2)); } catch(e){}
+}
+function setJoinActive(on, by){
+  joinActive = !!on;
+  if (joinActive){ joinRunStats = { startedAt:Date.now(), joined:0, failed:0, done:false }; }
+  saveJoinActive();
+  pushLog('success','join', joinActive
+    ? 'JOIN ACTIVATED (' + (by||'admin') + ') — ' + joinQueue.length + ' link(s) queued · batches of ' + JOIN_BATCH_SIZE + ' · random order · hours ' + JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END
+    : 'join DEACTIVATED (' + (by||'admin') + ') — queued links stay parked, nothing joins');
+  return joinActive;
+}
 
 /* ─── Daily stats — FIX: reset at most once per day ────────── */
 let dailyStats = null;
@@ -1386,6 +1417,7 @@ infinityLoop.init({
   log: pushLog,
   targetGroup: () => mainGroupJid,
   targetName: () => (typeof getGroupName === 'function' && mainGroupJid) ? (getGroupName(mainGroupJid) || null) : null,
+  groupName: (jid) => (typeof getGroupName === 'function' && jid) ? (getGroupName(jid) || null) : null,   /* v93.3.0: log any join-target group name */
   mediaGateOpen: () => (typeof gateMediaOpen === 'function') ? gateMediaOpen() : true,   /* v93.2.3: cycles log the gate and stand down when closed */
   isActiveGroup: (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
     && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid)),
@@ -4810,6 +4842,7 @@ function savePending(){
 }
 function loadState(){
   try { if (fs.existsSync(JOIN_QUEUE_FILE)) joinQueue = JSON.parse(fs.readFileSync(JOIN_QUEUE_FILE,'utf8')) || []; } catch(e){ joinQueue=[]; }
+  loadJoinActive();   /* v93.3.0: restore the activation switch across restarts */
   try {
     if (fs.existsSync(JOINED_GROUPS_FILE)){
       const a = JSON.parse(fs.readFileSync(JOINED_GROUPS_FILE,'utf8')) || [];
@@ -4832,30 +4865,20 @@ function loadState(){
   } } catch(e){}
   try { if (fs.existsSync(MAIN_GROUP_FILE)){
     const saved = fs.readFileSync(MAIN_GROUP_FILE,'utf8').trim();
-    if (saved){ mainGroupJid = saved; pruneToSingleGroup(saved); }
+    if (saved){ mainGroupJid = saved; }
   } } catch(e){}
-  pushLog('info','state',`queue=${joinQueue.length} groups=${joinedGroups.size} pending=${pendingRequests.size} adminLids=${adminLids.size} main=${mainGroupJid||'NOT SET'}`);
+  pushLog('info','state',`queue=${joinQueue.length} groups=${joinedGroups.size} pending=${pendingRequests.size} adminLids=${adminLids.size} main=${mainGroupJid||'NOT SET'} joinActive=${joinActive?'YES':'no'}`);
 }
-/* v93.2.4 SINGLE-GROUP PURITY — the boss: "clean the code that there is
- * only one group link as admin group". The linked group IS the admin group
- * and the ONLY group this bot knows. Every other tracked group is pruned
- * here — on file-restore boots AND on every link resolve — so
- * joined_groups.json / group_registry.json always converge to exactly 1. */
-function pruneToSingleGroup(jid){
-  try {
-    let pruned = 0;
-    for (const g of [...joinedGroups.keys()]){ if (g !== jid){ joinedGroups.delete(g); pruned++; } }
-    for (const g of [...groupRegistry.keys()]){ if (g !== jid){ groupRegistry.delete(g); pruned++; } }
-    for (const g of [...lastGreetingAt.keys()]){ if (g !== jid) lastGreetingAt.delete(g); }
-    if (pruned) { saveGroups(); saveGroupRegistry(); }
-    pushLog('success','main','SINGLE-GROUP MODE — the linked group is THE admin group (' + jid + ')' + (pruned ? ' — pruned ' + pruned + ' other group(s) from the registry' : ' — registry clean'));
-  } catch(e){ pushLog('warn','main','single-group prune failed: ' + e.message); }
-}
+/* v93.3.0 MULTI-GROUP RESTORED — the boss: "make sure the bot can handle
+ * all those groups and more · keep the auto join and keep the main group".
+ * The v93.2.4 single-group prune is GONE: every joined/discovered group is
+ * tracked again, the main group stays pinned as the admin group, and newly
+ * joined groups are whitelisted + activated automatically (see the join
+ * success path in scheduleGroupJoins). */
 function setMainGroup(jid){
   mainGroupJid = jid;
   try { fs.writeFileSync(MAIN_GROUP_FILE, jid); } catch(e){}
   pushLog('success','main',`Main group set: ${jid}`);
-  pruneToSingleGroup(jid);
   ensureMainGroupActive();
 }
 function clearMainGroup(){
@@ -5249,29 +5272,32 @@ async function generateGoodbye(userName){
   if (ai && !containsForbidden(ai)) return informalize(ai);
   return `${userName} left.`;
 }
-/* ═══ v93.2.4 MEDIA-ON-JOIN — the boss: "first the bot sends an image in the
- * group and sends more as people going [join]". The boot drop is the FIRST
- * image (infinity cycle 0); every join batch into the linked admin group
- * drops one MORE media item through the same infinity pipeline (media-gate
- * checked, concurrency-safe). Human-paced 20-45s delay, cooled 90s between
- * drops, max 6/hour — ban-safe even when a batch adds 20 people at once. */
+/* ═══ v93.3.0 MEDIA-ON-JOIN (multi-group) — the boss: "first the bot sends
+ * an image in the group and sends more as people going [join]". A media
+ * drop fires when members join ANY tracked group (main + every joined one)
+ * and right after the bot itself joins a group via the join queue. Same
+ * human pacing everywhere: 20-45s delay, 90s between drops, max 6/hour —
+ * ban-safe even when a batch adds 20 people at once. */
 let lastJoinDropAt = 0;
 const joinDropTimes = [];
-function mediaOnJoin(gid, n){
-  if (!mainGroupJid || gid !== mainGroupJid) return;
+function mediaOnJoin(gid, n, selfJoined){
+  if (!gid || !gid.endsWith('@g.us')) return;
+  if (!joinedGroups.has(gid) && gid !== mainGroupJid) return;
   const now = Date.now();
   if (now - lastJoinDropAt < 90 * 1000) return;
   while (joinDropTimes.length && now - joinDropTimes[0] > 60 * 60 * 1000) joinDropTimes.shift();
   if (joinDropTimes.length >= 6){ pushLog('info','join','join media hourly cap (6) hit — staying quiet'); return; }
   lastJoinDropAt = now; joinDropTimes.push(now);
-  pushLog('info','join','👥 ' + n + ' member(s) joined the admin group — media drop in 20-45s');
+  pushLog('info','join','👥 ' + n + ' member(s) ' + (selfJoined ? '(bot joined)' : 'joined') + ' ' + (getGroupName(gid) || gid.slice(0, 18) + '…') + ' — media drop in 20-45s');
   setTimeout(function(){
-    infinityLoop.dropOnce().catch(function(e){ pushLog('warn','join','join media failed: ' + e.message); });
+    infinityLoop.dropOnce(gid).catch(function(e){ pushLog('warn','join','join media failed: ' + e.message); });
   }, 20 * 1000 + Math.floor(Math.random() * 25 * 1000));
 }
 async function handleParticipants(update){
   const { id, participants, action } = update;
-  if (!mainGroupJid || id !== mainGroupJid) return;
+  /* v93.3.0: any tracked group — media-on-join fires everywhere; welcome
+   * stays main-group-only below. */
+  if (!id || !id.endsWith('@g.us') || !joinedGroups.has(id)) return;
   /* v93.2.4 MEDIA-ON-JOIN — every join batch = one more media drop (see above) */
   if (action === 'add') mediaOnJoin(id, participants.length);
   /* v67 CALM ENGAGEMENT:
@@ -5354,20 +5380,23 @@ function queueJoin(code, addedBy='unknown', source='unknown'){
   return true;
 }
 function discoverGroup(jid){
-  /* v93.2.4 SINGLE-GROUP MODE — the boss: "there is only one group link, the
-   * admin group". Nothing is discovered any more: the only tracked group is
-   * the one behind ADMIN_GROUP_LINK (kept alive in setMainGroup). Any other
-   * g.us seen in a sync is ignored with one quiet panel line. */
+  /* v93.3.0 MULTI-GROUP RESTORED — every group the bot sees is tracked in
+   * joinedGroups again (was: ignored in v93.2.4 single-group mode). The
+   * main group keeps its special pinned status; others are discovered and
+   * the admin gets the per-group features question (v92.9.10). Whether the
+   * bot TALKS in a discovered group is still decided by the whitelist +
+   * activation gates downstream — discovery only makes it visible. */
   if (!jid || !jid.endsWith('@g.us')) return false;
-  if (jid === mainGroupJid){
-    if (!joinedGroups.has(jid)){ joinedGroups.set(jid, { name:null, joinedAt:Date.now() }); saveGroups(); }
+  if (joinedGroups.has(jid)){
+    if (jid === mainGroupJid && !joinedGroups.get(jid).name){ /* keep pinned */ }
     return false;
   }
-  if (Date.now() - (global._discoverIgnoreAt || 0) > 300000){
-    global._discoverIgnoreAt = Date.now();
-    pushLog('info','group','single-group mode — other groups ignored (only the linked admin group exists)');
-  }
-  return false;
+  joinedGroups.set(jid, { name:null, joinedAt:Date.now(), discovered:true });
+  lastGreetingAt.set(jid, Date.now());
+  saveGroups(); resetDailyStats(); dailyStats.discovered++;
+  pushLog('success','group',`Discovered ${jid}` + (jid === mainGroupJid ? ' (main group)' : ''));
+  maybeAskAdminAboutGroup(jid);   /* v92.9.10: DM the admin — allow AI/NSFW/music here? */
+  return true;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -5879,17 +5908,108 @@ function scheduleDailyReport(){
 }
 
 let nextJoinGapMs = 0;
-/* v93.2.4 SINGLE-GROUP MODE — the boss: "clean the code that there is only
- * one group link as admin group". The bot NEVER joins other groups any more:
- * the join scheduler, its queue and its policy counters are retired. The
- * function stays as a no-op stub so the boot chain keeps its shape, and the
- * queueJoin() path above still refuses everything (its only caller was
- * link-detection in chats, which now just answers with the one group link). */
+/* ══════════════════════════════════════════════════════════════
+ * v93.3.0 JOIN SCHEDULER — RESTORED with the boss's new spec:
+ *   "join 5 links per time randomly until all are done but ONLY when
+ *    the join is activated first"
+ *  · GATE: joins happen ONLY while joinActive=true (!join on / panel).
+ *    Queued links sit parked while the gate is off.
+ *  · BATCHES: one run = up to JOIN_BATCH_SIZE (5) joins, RANDOM ORDER
+ *    (queue reshuffled every batch), 4-9 min between joins in a batch,
+ *    40-90 min rest between batches.
+ *  · UNTIL ALL ARE DONE: keeps batching until the queue drains, then
+ *    sends the run report (joined/failed), auto-deactivates, done.
+ *  · EVERY JOINED GROUP IS HANDLED: whitelisted (invite code → JID),
+ *    auto-activated (replies live), registered in the group registry,
+ *    welcomed by a media drop (mediaOnJoin). The main group stays the
+ *    pinned admin group — nothing about it changes.
+ * ══════════════════════════════════════════════════════════════ */
+const JOIN_IN_BATCH_GAP_MS  = LOADTEST ? [3 * 1000, 6 * 1000] : [4 * 60 * 1000, 9 * 60 * 1000];        /* joins inside one batch (sim: seconds) */
+const JOIN_BATCH_REST_MS    = LOADTEST ? [8 * 1000, 12 * 1000] : [40 * 60 * 1000, 90 * 60 * 1000];      /* rest between batches (sim: seconds) */
+let joinBatchLeft       = 0;    /* joins still allowed in the current batch */
+let joinNextActionAt    = 0;    /* earliest ts for the next join / batch */
 function scheduleGroupJoins(){
-  pushLog('info','system','scheduleGroupJoins RETIRED (v93.2.4 single-group) — the bot never joins other groups; only the linked admin group exists');
-  try {
-    if (joinQueue.length){ joinQueue.length = 0; saveQueue(); }
-  } catch(e){}
+  pushLog('success','join','Join scheduler ARMED — gate OFF until you activate: !join on (WhatsApp) or the panel switch. ' + JOIN_BATCH_SIZE + ' links/batch · random order · until the queue is done' + (LOADTEST ? ' · SIM CLOCK: gaps compressed' : ''));
+  setInterval(async function(){
+    if (!joinActive) return;                                     /* ← THE ACTIVATION GATE */
+    if (joinInProgress || !sock || connectionStatus !== 'connected' || !joinQueue.length) return;
+    if (Date.now() < joinNextActionAt) return;
+    const h = localHour();
+    if (!LOADTEST && (h < JOIN_ACTIVE_HOUR_START || h >= JOIN_ACTIVE_HOUR_END)){ joinNextActionAt = Date.now() + 15 * 60 * 1000; return; }
+    if (isAdminActive()) return;
+    if (Date.now() < botOfflineUntil) return;
+    if (!joinBatchLeft){                                  /* start a NEW batch: reshuffle = random order */
+      joinBatchLeft = Math.min(JOIN_BATCH_SIZE, joinQueue.length);
+      joinQueue = shuffleArr(joinQueue); saveQueue();
+      pushLog('info','join','── join batch starts: ' + joinBatchLeft + ' link(s) this batch, ' + (joinQueue.length - joinBatchLeft) + ' waiting after — random order');
+    }
+    const gate = policyCanJoin();
+    if (!gate.ok){
+      pushLog('warn','join','batch paused — ' + gate.reason + ' (resumes automatically)');
+      joinNextActionAt = Date.now() + 30 * 60 * 1000;
+      return;
+    }
+
+    joinInProgress = true;
+    const item = joinQueue.shift();
+    saveQueue(); resetDailyStats();
+    lastJoinAt = Date.now();
+    recentJoinAttempts.set(item.code, Date.now());
+    let joinedJid = null;
+    try {
+      pushLog('info','join',`Joining ${item.code} (${policyState.dailyJoins + 1}/${JOIN_MAX_PER_DAY} today, ${joinQueue.length + 1} left in queue)...`);
+      const res = await sock.groupAcceptInvite(item.code);
+      if (res){
+        joinedJid = res;
+        let subject = null, size = 0;
+        try { const meta = await sock.groupMetadata(res); subject = meta.subject || null; size = (meta.participants || []).length; } catch(e){}
+        joinedGroups.set(res, { name: subject, joinedAt: Date.now(), discovered:false, via: item.code });
+        lastGreetingAt.set(res, Date.now());
+        /* v93.3.0 THE JOINED GROUP IS FULLY HANDLED — whitelist + activation + registry */
+        try {
+          accessCtl.registerInviteJid(item.code, res);
+          accessCtl.addGroup('https://chat.whatsapp.com/' + item.code);
+          if (!accessCtl.isGroupActive(res)){
+            accessCtl.activateGroup(res, { by:'auto-join', name: subject || 'joined group' });
+            pushLog('success','join','auto-activated ' + (subject || res) + ' — replies + media live there');
+          }
+        } catch(e){ pushLog('warn','join','whitelist/activation for ' + res + ': ' + e.message); }
+        saveGroups(); saveGroupRegistry(); dailyStats.joined++; policyRecordJoin();
+        joinRunStats.joined++;
+        pushLog('success','join',`JOINED ${res} — ${subject || 'unnamed'} (${size} members) — ${joinQueue.length} link(s) left`);
+        /* media drop in the fresh group (human-paced inside mediaOnJoin) */
+        mediaOnJoin(res, size || 1, true);
+      }
+    } catch(e){
+      dailyStats.failed++; joinRunStats.failed++;
+      const why = String(e.message || '');
+      pushLog('error','join',`Failed ${item.code}: ${why}`);
+      if (/removed|revoked|invalid|not exist|reset/i.test(why)) pushLog('warn','join','link is dead/revoked — dropped from queue');
+      /* dead links are NOT re-queued — they counted as attempted (recentJoinAttempts blocks re-add for 1h) */
+    } finally {
+      joinInProgress = false;
+      joinBatchLeft = Math.max(0, joinBatchLeft - 1);
+      if (!joinQueue.length){                               /* ALL DONE → run report + auto-deactivate */
+        const mins = Math.max(1, Math.round((Date.now() - (joinRunStats.startedAt || Date.now())) / 60000));
+        const report = '🏁 JOIN RUN COMPLETE — joined ' + joinRunStats.joined + ', failed ' + joinRunStats.failed + ', ' + mins + ' min. All queued links are done.';
+        pushLog('success','join',report);
+        try { await sendBuffer(ADMIN_JID, { text: report }, 3, 'slow', 'admin', false); } catch(e){}
+        joinActive = false; joinRunStats.done = true; saveJoinActive();
+        joinBatchLeft = 0;
+        pushLog('info','join','activation gate auto-cleared — activate again for the next run');
+      } else if (joinBatchLeft === 0){                      /* batch done → long random rest, then next batch */
+        const rest = JOIN_BATCH_REST_MS[0] + Math.floor(Math.random() * (JOIN_BATCH_REST_MS[1] - JOIN_BATCH_REST_MS[0]));
+        joinNextActionAt = Date.now() + rest;
+        pushLog('info','join','batch finished — resting ' + Math.round(rest / 60000) + ' min before the next ' + JOIN_BATCH_SIZE);
+      } else {                                              /* inside a batch → human-ish gap */
+        const gap = JOIN_IN_BATCH_GAP_MS[0] + Math.floor(Math.random() * (JOIN_IN_BATCH_GAP_MS[1] - JOIN_IN_BATCH_GAP_MS[0]));
+        joinNextActionAt = Date.now() + gap;
+        pushLog('info','join','next join in ' + Math.round(gap / 60000) + ' min (' + joinBatchLeft + ' left in this batch)');
+      }
+      const now = Date.now();
+      for (const [k, t] of recentJoinAttempts){ if (now - t > 60 * 60 * 1000) recentJoinAttempts.delete(k); }
+    }
+  }, LOADTEST ? 5 * 1000 : 60 * 1000);
 }
 
 function scheduleHumanPresence(){
@@ -6438,12 +6558,11 @@ async function refreshGroupRegistry(){
   try {
     const all = await sock.groupFetchAllParticipating();
     let added = 0;
-    /* v93.2.4 SINGLE-GROUP MODE — the registry only ever holds the linked
-     * admin group; every other group WhatsApp reports is skipped here and
-     * pruned by setMainGroup. */
-    const keepJid = mainGroupJid;
+    /* v93.3.0 MULTI-GROUP RESTORED — every participating group is tracked
+     * again (was: only the main group in v93.2.4). The main group keeps its
+     * pinned admin status; joined/discovered groups all land in the
+     * registry so the bot can handle them (name, size, admins, features). */
     for (const [jid, meta] of Object.entries(all || {})){
-      if (keepJid && jid !== keepJid) continue;
       const prev = groupRegistry.get(jid) || {};
       let botAdmin = false;
       const me = (meta.participants || []).find(function(p){
@@ -6468,7 +6587,7 @@ async function refreshGroupRegistry(){
     }
     if (lidMapDirty) saveLidMap();
     saveGroupRegistry();
-    pushLog('success','registry','Registry: ' + groupRegistry.size + ' group(s) — single-group mode (only the linked admin group)');
+    pushLog('success','registry','Registry: ' + groupRegistry.size + ' group(s) tracked (multi-group mode — main group pinned: ' + (mainGroupJid || 'NOT SET') + ')');
   } catch(e){ pushLog('warn','registry','refresh failed: '+e.message); }
 }
 function getGroupName(jid){
@@ -6818,7 +6937,9 @@ MAIN GROUP
 !setmain                — run inside the group to set it
 !main                   — show current main group
 !clearmain              — unset main group
-!join <invite-link>     — join a group manually
+!join on                — ACTIVATE the join batches (5 links/run, random order, until all done)
+!join off / status      — stop the batches · see queue + run stats
+!join <invite-link>     — join a group manually (no activation needed)
 !admins                 — list admins in main group
 !registry               — group registry (names + open/blocked)
 !common <phone|lid>     — groups you share with that number
@@ -7373,14 +7494,50 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       break;
     }
     case 'join': {
+      /* v93.3.0 — subcommands: !join on · !join off · !join status · !join clear · !join <link> */
+      const sub = (args[1] || '').toLowerCase();
       const linkArg = args.slice(1).join(' ').trim();
-      if (!linkArg){ await reply('❌ Usage: `!join <invite-link>`'); break; }
+      if (sub === 'on'){
+        if (!joinQueue.length){ await reply('Join activated, but the queue is EMPTY — post invite link(s) first (or DM them to me). Batches of ' + JOIN_BATCH_SIZE + ' start as soon as a link lands.'); }
+        else { await reply('✅ JOIN ACTIVATED — ' + joinQueue.length + ' link(s) queued · ' + JOIN_BATCH_SIZE + ' per batch · random order · 4-9 min between joins, 40-90 min rest between batches · runs until ALL are done.'); }
+        setJoinActive(true, 'whatsapp');
+        break;
+      }
+      if (sub === 'off'){
+        setJoinActive(false, 'whatsapp');
+        await reply('🛑 Join deactivated — queued links stay parked, nothing joins until you activate again.');
+        break;
+      }
+      if (sub === 'status' || sub === 'stats'){
+        const st = joinRunStats || {};
+        await reply([
+          'Join state: ' + (joinActive ? '🟢 ACTIVATED' : '🔴 OFF (activate with !join on)'),
+          'Queue: ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' link(s)',
+          'Batch size: ' + JOIN_BATCH_SIZE + ' · hours ' + JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END + ' · ' + JOIN_MAX_PER_DAY + '/day cap',
+          'Current run: joined ' + (st.joined || 0) + ' · failed ' + (st.failed || 0) + (st.done ? ' · DONE' : ''),
+          'Tracked groups: ' + joinedGroups.size + ' · main: ' + (mainGroupJid || 'NOT SET'),
+          'Next batch window: ' + (joinNextActionAt > Date.now() ? Math.ceil((joinNextActionAt - Date.now()) / 60000) + ' min' : 'ready'),
+        ].join('\n'));
+        break;
+      }
+      if (sub === 'clear'){
+        const n = joinQueue.length; joinQueue.length = 0; saveQueue();
+        await reply('🗑 Cleared ' + n + ' queued link(s).');
+        break;
+      }
+      if (!linkArg){ await reply('❌ Usage: `!join on` · `!join off` · `!join status` · `!join <invite-link>`'); break; }
       try {
         const { code, jid, subject, size } = await resolveInviteToJid(linkArg);
         const joined = await sock.groupAcceptInvite(code);
         if (joined){
           joinedGroups.set(joined, { name: subject, joinedAt: Date.now(), discovered: false });
           lastGreetingAt.set(joined, Date.now());
+          /* v93.3.0: manual joins get the same full handling as batch joins */
+          try {
+            accessCtl.registerInviteJid(code, joined);
+            accessCtl.addGroup('https://chat.whatsapp.com/' + code);
+            if (!accessCtl.isGroupActive(joined)) accessCtl.activateGroup(joined, { by:'manual-join', name: subject });
+          } catch(e){}
           saveGroups();
         }
         await reply(`✅ Joined\n${joined}\n${subject} (${size} members)`);
@@ -9511,17 +9668,21 @@ async function handleMessage(msg){
     }
   }
 
-  /* ═══ AUTO-JOIN — v87: ADMIN ONLY. The old "join any link posted in
-   * any chat" behavior would pull the bot into random open groups,
-   * exactly what the whitelist is here to prevent. The boss shares a
-   * link → the bot joins; anyone else's link is just text. ═══ */
+  /* ═══ AUTO-JOIN — v87: ADMIN ONLY, v93.3.0 ACTIVATION-GATED. The boss
+   * shares link(s) → they queue; the actual joining starts only when the
+   * join switch is ON (!join on / panel) and runs in batches of 5,
+   * random order, until all are done. ═══ */
   if (text && isAdmin){
     const codes = extractInviteCodes(text);
     if (codes.length){
       let added = 0;
       for (const c of codes){ if (queueJoin(c, phone||pushName, chatType)) added++; }
-      if (added && !isGroup){
-        try { await sendBuffer(chatJid, { text:`Queued ${added}. Total ${joinQueue.length}/${JOIN_QUEUE_MAX}` }, 3, 'slow', 'admin', false); } catch(e){}
+      if (added){
+        const note = joinActive
+          ? 'Queued ' + added + ' — total ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' · batches of ' + JOIN_BATCH_SIZE + ' will start in their own time (join is ON)'
+          : 'Queued ' + added + ' — total ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' · join is OFF, send !join on to start the batches';
+        pushLog('info','join','admin queued ' + added + ' link(s) — ' + (joinActive ? 'gate ON, batches will run' : 'gate OFF, waiting for !join on'));
+        try { await sendBuffer(chatJid, { text: note }, 3, 'slow', 'admin', false); } catch(e){}
       }
     }
   }
@@ -10500,8 +10661,10 @@ function makeLoadtestStub(){
     groupSettingUpdate: async (jid, setting)=>true,
     groupParticipantsUpdate: async (jid, participants, action)=>participants.map(p=>({ id:p, admin: action === 'remove' ? undefined : 'admin' })),
     groupFetchAllParticipating: async ()=>({}),
+    /* v93.3.0 dry-run: the join scheduler's accept call — fake JID keeps
+     * the whole batch path testable with zero WhatsApp network */
+    groupAcceptInvite: async (code)=>{ ltRec('groups','invites', code); return ('12099900' + String(Math.abs([...String(code)].reduce((a,c)=>a+c.charCodeAt(0),0)) % 90000 + 10000) + '@g.us'); },
     sendMessage: async (jid, content)=>{ ltRec('groups','sends', jid, content); return { key:{ id:'stub-'+Date.now()+'-'+Math.random().toString(36).slice(2,8), remoteJid:jid, fromMe:true } }; },
-    groupAcceptInvite: async (code)=>{ ltRec('groups','invites', code); return null; },
     fetchStatus: async ()=>({ status:'loadtest' }),
     end: ()=>{}
   };
@@ -10515,9 +10678,9 @@ function makeLoadtestStub(){
     joinedGroups.set(j, { name:'Other ' + i, joinedAt:Date.now(), discovered:true });
     groupRegistry.set(j, { subject:'Other ' + i, size:50, announce:false, botAdmin:false, participants:[] });
   }
-  /* v93.2.4: go through setMainGroup so the SINGLE-GROUP prune runs in the
-   * sim too — the 6 seeded "Other" groups are wiped immediately, exactly
-   * like a real boot carrying a polluted registry. */
+  /* v93.3.0: multi-group mode — the 6 seeded "Other" groups SURVIVE now
+   * (they used to be pruned by setMainGroup). setMainGroup only pins the
+   * admin group + auto-activates it; everything else stays tracked. */
   setMainGroup(mainGroupJid);
   pushLog('success','loadtest','Stub connected as ' + botNumber + ' — main group set');
   /* v93.2.2: mirror the REAL connect flow — auto-set → probe runs 8s after
@@ -11583,6 +11746,18 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 <div class="row"><span>JID</span><span class="val" id="mgJid" style="font-size:11px">-</span></div>
 <div class="row"><span>LIDs cached</span><span class="val" id="mainLids">-</span></div>
 </div>
+<div class="card"><h2>🔗 Join Batches <span id="joinBadge" style="font-size:10px;padding:2px 8px;border-radius:10px;background:#30363d;color:#8b949e">?</span></h2>
+<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">5 invite links per batch · random order · until all are done · ONLY joins while the switch is ON. Paste links in chat or DM to queue them.</div>
+<div class="row"><span>Switch</span><span class="val" id="joinState">-</span></div>
+<div class="row"><span>Queue</span><span class="val" id="joinQueue2">-</span></div>
+<div class="row"><span>Run</span><span class="val" id="joinRun">-</span></div>
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+<button class="primary" onclick="setJoin(true)">▶ Activate</button>
+<button class="danger" onclick="setJoin(false)">⏸ Deactivate</button>
+<button onclick="loadJoinState()">🔄 Refresh</button>
+</div>
+<div id="joinOut" style="margin-top:6px;font-size:11px;color:#d29922"></div>
+</div>
 <div class="card"><h2>AI Pool</h2><div id="aiList" style="font-size:12px;line-height:1.7"></div>
 <div style="margin-top:8px"><button onclick="testAI()">Test AI Pool</button><span style="font-size:10px;color:#8b949e;margin-left:8px">tasks round-robin across every healthy API</span></div></div>
 
@@ -12061,7 +12236,17 @@ div.innerHTML='<div style="color:#8b949e;font-size:11px">'+new Date(m.ts).toLoca
 function msgs(){var es=new EventSource('/admin/messages-stream');es.onmessage=function(e){try{var m=JSON.parse(e.data);
 var b=$('msgsG');b.appendChild(msgRow(m));b.scrollTop=b.scrollHeight;while(b.children.length>500)b.removeChild(b.firstChild);}catch(e){}};
 es.onerror=function(){es.close();setTimeout(msgs,5000);};}
-refresh();logs();msgs();loadSessionBackup();loadMediaCache();setInterval(refresh,5000);
+/* v93.3.0 JOIN BATCHES — panel control for the activation-gated join scheduler */
+async function loadJoinState(){try{var r=await api('join-state');if(!r||!r.ok)return;
+var st=r.active?'ON':'OFF';$('joinState').textContent=st;
+var b=$('joinBadge');b.textContent=st;b.style.background=r.active?'#1a3a2a':'#30363d';b.style.color=r.active?'#3fb950':'#8b949e';
+$('joinQueue2').textContent=(r.queue||0)+' / '+(r.queueMax||60)+' · batches of '+(r.batchSize||5);
+var run=r.run||{};$('joinRun').textContent='joined '+(run.joined||0)+' · failed '+(run.failed||0)+(run.done?' · DONE':'')+(r.nextInMs>(30000)?' · next '+(r.nextInMs/60000).toFixed(0)+'m':'');
+}catch(e){}}
+async function setJoin(v){try{$('joinOut').textContent=v?'activating…':'deactivating…';var r=await api('join-state','POST',{active:v});
+$('joinOut').textContent=r.ok?(v?'▶ JOIN ACTIVATED — batches of '+(r.batchSize||5)+' will run until the queue is done':'⏸ Join deactivated — queued links are parked'):'error: '+(r.error||'?');
+loadJoinState();}catch(e){$('joinOut').textContent='error: '+e.message;}}
+refresh();logs();msgs();loadSessionBackup();loadMediaCache();loadJoinState();setInterval(refresh,5000);setInterval(loadJoinState,15000);
 /* ═══ v71.2 Post Scheduler UI — v71.1 shipped a FATAL panel bug here: the
  * \' escapes were eaten by the server-side template literal, so the served
  * script had raw quotes inside a single-quoted string → SyntaxError → the
@@ -12339,35 +12524,36 @@ app.post('/admin/backup-groups', function(req, res) {
 });
 
 /* Auto-Join Groups */
+/* v93.3.0 Auto-Join — REWIRED onto the activation-gated queue. The old
+ * version blasted raw iq invites at every backup link with no gate, no
+ * policy, no accounting. Now: queueJoin() for each backup link + flip the
+ * switch ON; the batch scheduler does the rest (5/batch, random order,
+ * human gaps, per-join logging, stoppable). */
 app.post('/admin/auto-join-groups', function(req, res) {
   try {
-    var fs = require('fs');
-    var path = require('path');
     var bp = path.join(__dirname, 'group_links_backup.json');
     if (!fs.existsSync(bp)) { res.json({ ok: false, error: 'No backup. Click Backup first.' }); return; }
     var data = JSON.parse(fs.readFileSync(bp, 'utf8'));
     var links = (data.links || []).filter(function(g) { return g.link; });
     if (!links.length) { res.json({ ok: false, error: 'No joinable links in backup.' }); return; }
-    // Join one at a time with human pacing
-    var idx = 0;
-    function joinNext() {
-      if (idx >= links.length || !sock) return;
-      var link = links[idx].link;
-      try {
-        sock.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'w:g2' }, content: [{ tag: 'invite', attrs: { code: link.split('/').pop().split('?')[0] } }] });
-      } catch(e) {}
-      idx++;
-      if (idx < links.length) setTimeout(joinNext, 30000 + Math.floor(Math.random() * 60000)); // 30-90s
+    var added = 0;
+    for (const g of links){
+      const code = String(g.link || '').split('/chat.whatsapp.com/')[1];
+      const c = code ? code.split('?')[0].trim() : null;
+      if (c && queueJoin(c, 'panel-backup', 'panel')) added++;
     }
-    joinNext();
-    res.json({ ok: true, joining: links.length });
+    setJoinActive(true, 'panel-auto-join');
+    res.json({ ok: true, queued: added, total: joinQueue.length, active: joinActive, batchSize: JOIN_BATCH_SIZE });
   } catch(e) {
     res.json({ ok: false, error: e.message });
   }
 });
 
-/* Stop Auto-Join */
-app.post('/admin/auto-join-stop', function(req, res) { res.json({ ok: true }); });
+/* Stop Auto-Join — flips the activation switch OFF (queued links park) */
+app.post('/admin/auto-join-stop', function(req, res) {
+  setJoinActive(false, 'panel');
+  res.json({ ok: true, active: joinActive, queue: joinQueue.length });
+});
 
 /* Edit Schedule Field */
 app.post('/admin/schedule-edit', function(req, res) {
@@ -12732,8 +12918,26 @@ app.get('/api/status', function(req,res){ res.json({
   status: connectionStatus, botNumber, botLid,
   groups: joinedGroups.size, dms: activeDMs.size,
   queue: joinQueue.length, lanes: jobs.stats(), mainGroup: mainGroupJid,
+  join: { active: joinActive, batchSize: JOIN_BATCH_SIZE, run: joinRunStats, nextInMs: Math.max(0, joinNextActionAt - Date.now()) },
   adminLids: [...adminLids], ai: { active: activeProvider, providers: providerReport }
 }); });
+
+/* ═══ v93.3.0 JOIN SWITCH — the panel toggle for the join batches ═══
+ * GET  /api/join-state → current switch + queue + run stats
+ * POST /api/join-state { "active": true|false } → flip the switch */
+app.get('/api/join-state', function(req, res){
+  res.json({ ok: true, active: joinActive, batchSize: JOIN_BATCH_SIZE, queue: joinQueue.length, queueMax: JOIN_QUEUE_MAX,
+             run: joinRunStats, nextInMs: Math.max(0, joinNextActionAt - Date.now()),
+             hours: JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END, dailyCap: JOIN_MAX_PER_DAY });
+});
+app.post('/api/join-state', function(req, res){
+  try {
+    const b = req.body || {};
+    if (typeof b.active !== 'boolean') return res.status(400).json({ ok: false, error: 'send { "active": true } or { "active": false }' });
+    setJoinActive(b.active, 'panel');
+    res.json({ ok: true, active: joinActive, queue: joinQueue.length, run: joinRunStats });
+  } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
+});
 
 /* ═══ v85 FREE TRANSLATOR — HTTP API (no signup; optional env keys used first)
  * POST /api/translate   { "text": "hello", "target": "fr", "source": "auto" }

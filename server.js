@@ -1374,6 +1374,192 @@ gamesCtl.initGames({
   log: function(tag, mod, msg){ pushLog(tag, 'games', String(mod || msg || '')); },
   nsfwOpen: function(){ return isNsfwWindow(); }
 });
+/* ══════════════════════════════════════════════════════════════
+ *  v95 TORD WEEKEND TOURNAMENT — the boss: "split the questions to be
+ *  70 questions so that they last longer, every weekend, only when the
+ *  group has 30 members … it needs a personality reading the room to
+ *  participate and the creativity to create games".
+ *  · MAIN GROUP ONLY (the one-group rule — v95).
+ *  · WEEKENDS ONLY (Sat + Sun, Harare clock), auto-started from 10:00.
+ *  · MEMBER GATE: refuses to run under 30 members.
+ *  · ONE SESSION = 70 questions shuffled out of the bank; one every
+ *    ~12-16 min between 10:00-23:00 — the session lasts the weekend.
+ *  · HOST PERSONALITY: rotating openers, nudges, an MVP board every
+ *    round, a ✨HOST BONUS round invented every 10 questions (AI with
+ *    a deterministic fallback), a Monday auto-close with the finals.
+ * ══════════════════════════════════════════════════════════════ */
+const TORD_FILE = path.join(__dirname, 'data', 'tord-session.json');
+const TORD = {
+  MIN_MEMBERS: 30,
+  SIZE: 70,
+  HOUR_START: 10,
+  HOUR_END: 23,
+  GAP_MIN_MS: 11 * 60 * 1000,
+  GAP_MAX_MS: 16 * 60 * 1000,
+  st: null,
+  nextGap: 2 * 60 * 1000,
+  load(){
+    try { this.st = JSON.parse(fs.readFileSync(TORD_FILE, 'utf8')); } catch(_e){ this.st = null; }
+  },
+  save(){ try { fs.mkdirSync(path.dirname(TORD_FILE), { recursive: true }); fs.writeFileSync(TORD_FILE, JSON.stringify(this.st || null)); } catch(_e){} },
+  harare(){ const d = new Date(Date.now() + 2 * 3600 * 1000); return { day: d.getUTCDay(), hour: d.getUTCHours(), min: d.getUTCMinutes() }; },
+  weekendId(){ const d = new Date(Date.now() + 2 * 3600 * 1000); return String(d.getUTCFullYear()) + '-w' + Math.floor((d.getUTCMonth() * 31 + d.getUTCDate()) / 7); },
+  shuffle(list){ const a = list.slice(); for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); const tmp = a[i]; a[i] = a[j]; a[j] = tmp; } return a; },
+  isWeekend(){ const d = this.harare().day; return d === 6 || d === 0; },
+  async memberCount(jid){ try { const m = await sock.groupMetadata(jid); return (m.participants || []).length; } catch(_e){ return 0; } },
+  async start(chatJid, opts){
+    opts = opts || {};
+    if (chatJid !== mainGroupJid) return '🎮 The tournament runs in the MAIN group only (the one-group rule).';
+    const st2 = this.st;
+    if (st2 && st2.active && st2.chatJid === chatJid) return '🎮 A session is already running — ' + (st2.idx || 0) + '/' + (st2.total || this.SIZE) + ' done. .game session for the board.';
+    if (!opts.force){
+      if (!this.isWeekend()) return '🔒 The tournament is a WEEKEND thing — it auto-starts Saturday 10:00 (Harare). The boss can force it: .game start';
+      const mc = await this.memberCount(chatJid);
+      if (mc < this.MIN_MEMBERS) return '🔒 Not enough players: ' + mc + '/' + this.MIN_MEMBERS + ' members. The game unlocks at 30.';
+    }
+    const pool = this.shuffle(gamesCtl.BANK).slice(0, this.SIZE);
+    this.st = { active: true, chatJid: chatJid, idx: 0, total: pool.length, queue: pool,
+      startedAt: Date.now(), lastQAt: 0, weekendId: this.weekendId(), answers: {}, finished: false };
+    this.nextGap = 2 * 60 * 1000;
+    this.save();
+    pushLog('success', 'games', 'TORD weekend session started in main group — ' + pool.length + ' questions' + (opts.auto ? ' (auto)' : (opts.force ? ' (forced by boss)' : '')));
+    return '🎮🔥 *TRUTH OR DARE — WEEKEND TOURNAMENT*\n\n' +
+      pool.length + ' questions · the whole weekend · one drops every ~15 minutes\n' +
+      'Answer in the chat to score — MVP board every round 🏆\n\n' +
+      '_Question 1 lands in ~2 minutes. Bring your honest face._ 😏';
+  },
+  async stop(reason){
+    if (!this.st || !this.st.active) return 'ℹ️ No session running.';
+    const st2 = this.st;
+    const board = this.boardText(3);
+    this.st = { active: false, chatJid: st2.chatJid, idx: st2.idx, total: st2.total, weekendId: st2.weekendId, finished: true };
+    this.save();
+    pushLog('info', 'games', 'TORD session stopped at ' + st2.idx + '/' + st2.total);
+    return (reason || '🛑 *TOURNAMENT PAUSED*') + '\n\n' + board + '\n\n_Restart any time: .game start (weekends, 30+ members)_';
+  },
+  boardText(topN){
+    const st2 = this.st;
+    if (!st2 || !st2.answers) return '';
+    const rows = Object.keys(st2.answers).sort(function(a, b){ return st2.answers[b] - st2.answers[a]; }).slice(0, topN || 3)
+      .map(function(k){ return [k, st2.answers[k]]; });
+    if (!rows.length) return '_No answers yet — lurkers, the floor is yours._ 👀';
+    const medal = ['🥇', '🥈', '🥉', '🏅', '🏅'];
+    return '🏆 *MVP BOARD*\n' + rows.map(function(r, i){ return medal[Math.min(i, 4)] + ' @' + String(r[0]).split('@')[0].split(':')[0] + ' — ' + r[1] + ' pt' + (r[1] > 1 ? 's' : ''); }).join('\n');
+  },
+  noteAnswer(chatJid, senderJid){
+    const st2 = this.st;
+    if (!st2 || !st2.active || st2.chatJid !== chatJid || !senderJid) return;
+    const k = String(senderJid).split('@')[0].split(':')[0];
+    st2.answers[k] = (st2.answers[k] || 0) + 1;
+    if (Math.random() < 0.25) this.save();
+  },
+  hostOpener(n, total){
+    const opens = ['🔥 *ROUND ' + n + '/' + total + '*', '🎮 *Question ' + n + ' of ' + total + '*', '🌶 *Weekend game — round ' + n + '*', '👀 *Round ' + n + ' — no skipping*'];
+    return opens[n % opens.length];
+  },
+  nudge(n){
+    const ns = ['Answer honestly — the room is watching 👀', 'No skipping unless you take a dare 🎲', 'Lurkers, your turn — drop an answer 💬', 'Wild answers score higher 😈', 'One-word answers cost you the crown 👑'];
+    return ns[n % ns.length];
+  },
+  async bonusPrompt(){
+    try {
+      const p = await askAI('Invent ONE short WhatsApp truth-or-dare prompt (under 20 words, no nudity demands, no illegal acts). Output ONLY the prompt.', 'You are a witty party host in Harare. Output ONLY the prompt text.');
+      if (p && String(p).trim().length > 5 && String(p).trim().length < 200) return String(p).trim();
+    } catch(_e){}
+    const party = gamesCtl.BANK.filter(function(b){ return b.c === 'party'; });
+    return party.length ? party[Math.floor(Math.random() * party.length)].q : 'Tell us the most spontaneous thing you have ever done.';
+  },
+  async postNext(){
+    const st2 = this.st;
+    if (!st2 || !st2.active) return;
+    let item = null;
+    while (st2.idx < st2.queue.length){
+      const cand = st2.queue[st2.idx];
+      st2.idx++;
+      if (cand.sp && !isNsfwWindow()) continue;    /* 18+ only in the window */
+      item = cand; break;
+    }
+    if (!item){ await this.finish(); return; }
+    this.save();
+    const bonus = (st2.idx % 10 === 0);
+    const body = bonus ? await this.bonusPrompt() : item.q;
+    const tag = item.c === 'spicy' ? ' 🔥18+' : item.c === 'dare' ? ' 🎲' : item.c === 'party' ? ' 🎉' : '';
+    const card = this.hostOpener(st2.idx, st2.total) + tag + (bonus ? ' ✨ *HOST BONUS*' : '') +
+      '\n\n' + body + '\n\n' + this.nudge(st2.idx) + '\n\n' + this.boardText(3);
+    this.nextGap = this.GAP_MIN_MS + Math.floor(Math.random() * (this.GAP_MAX_MS - this.GAP_MIN_MS));
+    st2.lastQAt = Date.now();
+    this.save();
+    try { await sendBuffer(st2.chatJid, { text: card }, 2, 'slow', 'group', true); } catch(e){ pushLog('warn', 'games', 'question send failed: ' + e.message); }
+    pushLog('info', 'games', 'TORD round ' + st2.idx + '/' + st2.total + (bonus ? ' (bonus)' : '') + ' posted');
+  },
+  async finish(){
+    const st2 = this.st;
+    if (!st2) return;
+    const mins = Math.max(1, Math.round((Date.now() - st2.startedAt) / 60000));
+    const board = this.boardText(5);
+    this.st = { active: false, chatJid: st2.chatJid, idx: st2.idx, total: st2.total, weekendId: st2.weekendId, finished: true };
+    this.save();
+    try { await sendBuffer(st2.chatJid, { text: '🏁 *TOURNAMENT COMPLETE* — ' + st2.idx + ' rounds in ' + mins + ' minutes.\n\n' + board + '\n\n_Chat to claim your bragging rights. Next tournament: next weekend._ 🎉' }, 2, 'slow', 'group', true); } catch(_e){}
+    pushLog('success', 'games', 'TORD session finished — ' + st2.idx + ' rounds');
+  },
+  async command(action, chatJid, senderJid, isAdmin){
+    if (action === 'start') return await this.start(chatJid, { force: isAdmin });
+    if (action === 'stop'){
+      if (!isAdmin) return '🔒 Only the boss stops the tournament.';
+      return await this.stop('🛑 *TOURNAMENT PAUSED by the boss*');
+    }
+    if (action === 'skip'){
+      if (!isAdmin) return '🔒 Only the boss skips a round.';
+      if (!this.st || !this.st.active) return 'ℹ️ No session running.';
+      this.st.lastQAt = 0; this.nextGap = 1000; this.save();
+      return '⏭ Skipping that one — next question in a few seconds.';
+    }
+    const st2 = this.st;
+    if (!st2 || (!st2.active && !st2.idx)) return '🎮 No session yet. The weekend tournament auto-starts Saturday 10:00 (Harare) when the group has 30+ members — the boss can force it: .game start';
+    const mc = st2.chatJid ? await this.memberCount(st2.chatJid) : 0;
+    return '🎮 *TRUTH OR DARE — ' + (st2.active ? 'LIVE' : (st2.finished ? 'finished this weekend' : 'paused')) + '*\n' +
+      'Round: ' + (st2.idx || 0) + '/' + (st2.total || this.SIZE) + '\n' +
+      'Members right now: ' + mc + (mc && mc < this.MIN_MEMBERS ? ' (needs ' + this.MIN_MEMBERS + '+)' : '') + '\n\n' +
+      (this.boardText(5) || '_No scores yet._') +
+      (st2.active ? '\n\n_Next question lands automatically. .game stop (boss) · .game skip (boss)_' : '\n\n_.game start — weekends, 30+ members_');
+  },
+  async tick(){
+    const h = this.harare();
+    const inHours = h.hour >= this.HOUR_START && h.hour < this.HOUR_END;
+    if (this.st && this.st.active){
+      const st2 = this.st;
+      if (h.day === 1){ await this.stop('🏁 The weekend is over — closing the tournament. Final board:'); return; }
+      if (!inHours) return;
+      const mc = await this.memberCount(st2.chatJid);
+      if (mc && mc < this.MIN_MEMBERS){
+        if (!st2.memberPaused){ st2.memberPaused = true; this.save(); pushLog('info', 'games', 'TORD paused — ' + mc + ' members < ' + this.MIN_MEMBERS); }
+        return;
+      }
+      if (st2.memberPaused){
+        st2.memberPaused = false; this.save();
+        try { await sendBuffer(st2.chatJid, { text: '🎮 *GAME ON* — back over ' + this.MIN_MEMBERS + ' players. Next question in a moment…' }, 2, 'slow', 'group', false); } catch(_e){}
+      }
+      if (Date.now() - (st2.lastQAt || 0) < this.nextGap) return;
+      await this.postNext();
+      return;
+    }
+    if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
+    if (!this.isWeekend() || !inHours) return;
+    if (this.st && this.st.weekendId === this.weekendId() && this.st.finished) return;
+    const mc = await this.memberCount(mainGroupJid);
+    if (mc < this.MIN_MEMBERS){
+      if (Date.now() - (this._shortNoteAt || 0) > 6 * 3600 * 1000){
+        this._shortNoteAt = Date.now();
+        pushLog('info', 'games', 'Weekend tournament held — main group has ' + mc + '/' + this.MIN_MEMBERS + ' members');
+      }
+      return;
+    }
+    await this.start(mainGroupJid, { auto: true });
+  }
+};
+TORD.load();
+(function(){ const _t = setInterval(function(){ try { TORD.tick().catch(function(){}); } catch(_e){} }, 60 * 1000); if (_t.unref) _t.unref(); })();
+
 brain.initBrain({
   getProviders: healthyAiProviders,
   markOk:  markAiOk,
@@ -2899,10 +3085,22 @@ async function sendRelevantBatch(chatJid, count, opts = {}){
     if (st.kind === 'image' && (opts.album === true || n >= 3)){
       const slice = st.results.slice(st.idx, st.idx + n + 6);
       st.idx = Math.min(st.results.length, st.idx + Math.max(n, slice.length));
-      const albumSent = await sendPhotoAlbum(chatJid, slice, opts.caption || '', {
-        max: n, taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
-        priority: opts.priority || 3, lane: opts.lane || 'slow'
-      });
+      /* v95 ONE-ALBUM RULE — send ONE gallery's photos, not a mixed slice */
+      let albumSent = 0;
+      const albumSet = await gatherAlbumPhotos(st.results, n);
+      if (albumSet && albumSet.length >= 3){
+        albumSent = await sendPhotoAlbum(chatJid, albumSet, opts.caption || '', {
+          max: Math.min(10, Math.max(n, albumSet.length)), taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
+          priority: opts.priority || 3, lane: opts.lane || 'slow'
+        });
+        if (albumSent) pushLog('success', 'media', 'Album mode: ONE gallery set (' + albumSent + ' photos)');
+      }
+      if (!albumSent){
+        albumSent = await sendPhotoAlbum(chatJid, slice, opts.caption || '', {
+          max: n, taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
+          priority: opts.priority || 3, lane: opts.lane || 'slow'
+        });
+      }
       return albumSent;
     }
     /* v92.5 RETRY BUDGET — junk/dead candidates (16x16 logos, hotlink-
@@ -3278,6 +3476,46 @@ async function sendPhotoAlbum(jid, urls, caption='', opts={}){
     pushLog('warn','media','album failed: ' + e.message);
     return 0;
   }
+}
+
+/* ═══ v95 ONE-ALBUM RULE — the boss: "you supposed to send the same album
+ * not all photos like if one query has an album (usually pornpics)". A
+ * ranked search result mixes MANY galleries; the album to send is ONE
+ * gallery's photo set. Detect the pornpics gallery cluster inside the
+ * results, and when it is too small fetch the gallery page itself for
+ * the full ordered photo list. Returns null when no album structure
+ * exists (caller falls back to the ranked slice). ═══ */
+const PP_GAL_RE = /pornpics\.com\/(?:\d+\/)?galleries\/([a-z0-9-]+)/i;
+async function gatherAlbumPhotos(results, want){
+  try {
+    /* universal cluster: photos of ONE album share one CDN directory */
+    const clusters = new Map();
+    for (const u of results || []){
+      const s = String(u);
+      const m = s.match(PP_GAL_RE);
+      const dir = m ? ('gal:' + m[1]) : (s.includes('pornpics.') ? s.split('/').slice(0, -1).join('/') : null);
+      if (!dir) continue;
+      if (!clusters.has(dir)) clusters.set(dir, []);
+      clusters.get(dir).push(s);
+    }
+    let bestList = [];
+    for (const list of clusters.values()){ if (list.length > bestList.length) bestList = list; }
+    if (bestList.length >= 3) return bestList.slice(0, Math.max(want || 6, 6));
+    const seed = (results || []).find(function(u){ return PP_GAL_RE.test(String(u)); });
+    if (seed){
+      const m = String(seed).match(PP_GAL_RE);
+      if (m){
+        try {
+          const r = await axios.get('https://www.pornpics.com/galleries/' + m[1] + '/', { timeout: 20000,
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36' },
+            maxContentLength: 4 * 1024 * 1024 });
+          const pics = [...new Set((String(r.data).match(/https?:\/\/cdn\.pornpics\.com\/[^"'\s\\]+?\.(?:jpg|jpeg|png)/gi) || []))];
+          if (pics.length >= 3) return pics.slice(0, Math.max(want || 10, 10));
+        } catch(e){ pushLog('info', 'media', 'album page fetch failed: ' + String(e.message).slice(0, 60)); }
+      }
+    }
+  } catch(_e){}
+  return null;
 }
 
 async function sendMediaUrl(jid, mediaUrl, opts = {}){
@@ -5136,6 +5374,8 @@ function loadLearningData(){
 }
 function recordGroupMessage(jid, text, senderJid){
   if (!text) return;
+  /* v95 TORD — every member message during a live session scores a point */
+  try { if (TORD.st && TORD.st.active && TORD.st.chatJid === jid && senderJid) TORD.noteAnswer(jid, senderJid); } catch(_e){}
   if (!learningData.has(jid)) learningData.set(jid,{ messages:[], wordCounts:{}, firstSeen:Date.now() });
   const d = learningData.get(jid);
   d.messages.push({ text, ts:Date.now(), sender: senderJid || '' });
@@ -5354,9 +5594,10 @@ async function probeMainGroup(){
       }
       pushLog('success', 'focus', 'whitelist resolved — boot probe proceeds');
     }
-    const sent = await sock.sendMessage(mainGroupJid, { text: 'Anyone online? 👋' });
-    if (sent?.key?.id) markBotSent(sent.key.id);
-    pushLog('success','main',`Probe sent to ${mainGroupJid}`);
+    /* v95: THE BOSS — "remove all the deploy tests and the deploy
+     * messages". The boot "Anyone online? 👋" send is GONE: the probe
+     * now only refreshes member LIDs/phones silently (metadata below). */
+    pushLog('info','main','Boot probe: metadata refresh only — no message sent (v95 boss order)');
     setTimeout(async () => {
       try {
         const meta = await sock.groupMetadata(mainGroupJid);
@@ -5376,220 +5617,19 @@ async function probeMainGroup(){
 }
 
 /* ══════════════════════════════════════════════════════════════
- *  v92.9.29 DEPLOY SELF-TEST — the boss: "once deployed bot sends all
- *  active links, 10 seconds after that it sends 5 images of a baddie
- *  to test it from different image sites, 5s apart, into the group —
- *  and make sure it only sends to that specific group and that
- *  specific admin."
- *
- *  Runs ONCE per deploy, ~20s after connect:
- *    1. ONE tame text into the verified focus group: every ENABLED
- *       scraper slot (video/image/gif) by name — the "active links".
- *    2. 10s later: 5 test images, each from a DIFFERENT image site
- *       (pinned via scraper myLinks), sent 5s apart into the SAME group.
- *    3. Delivery report goes to the ADMIN ONLY — never the group.
- *  Every send funnels through sendBuffer (focus lock enforced twice:
- *  here AND at the choke point). Group activation is bypassed via
- *  adminTrigger — a deploy-time check the boss ordered — but the
- *  DESTINATION is still hard-locked to the verified focus group.
- *  DEPLOY_SELFTEST=0 disables. Defers until the group is resolved
- *  (retries every 60s, max 10). ═════════════════════════════════ */
-let deploySelfTestDone = false;
+ *  v95 DEPLOY SELF-TEST — REMOVED. The boss: "remove all the deploy
+ *  tests and the deploy messages". Nothing — no test images, no
+ *  DEPLOY CHECK roster, no boot messages from this module — is sent
+ *  to ANY group on deploy. No environment variable can revive it;
+ *  the stubs exist only so old call sites keep working silently.
+ * ══════════════════════════════════════════════════════════════ */
+let deploySelfTestDone = true;
 let deploySelfTestTries = 0;
-const SELFTEST_QUERY = 'baddie';
-function selftestSlotLabel(s){ return String((s && s.name) || (s && s.url) || '?').replace(/\s*\(.*?\)\s*/g, '').trim(); }
 async function deploySelfTest(){
-  /* v94: THE BOSS — "remove all the deploy tests and the deploy messages".
-   * The self-test is OFF unless explicitly forced on with DEPLOY_SELFTEST=1:
-   * its test images + the DEPLOY CHECK roster were landing in the GROUP. */
-  if ((process.env.DEPLOY_SELFTEST || '0') !== '1'){ deploySelfTestDone = true; pushLog('info','selftest','disabled (boss order: no deploy tests, no deploy messages)'); return 'done'; }
-  /* v92.9.31: ONCE PER DEPLOY, not once per boot — OOM restarts reset the
-   * in-memory flag and re-ran the whole self-test (5 hunts + sends) on an
-   * already-panting box, feeding the restart loop. File marker keyed on
-   * the deploy commit; wiped with the ephemeral disk on the NEXT deploy,
-   * so it still runs exactly once per deploy. */
-  try {
-    const tag = process.env.RENDER_GIT_COMMIT || null;
-    const mf = path.join(__dirname, 'data', 'selftest-marker.json');
-    if (tag && fs.existsSync(mf) && JSON.parse(fs.readFileSync(mf, 'utf8')).tag === tag){
-      deploySelfTestDone = true;
-      pushLog('info','selftest','already done for deploy ' + String(tag).slice(0,7) + ' — skipped');
-      return 'done';
-    }
-  } catch(_e){}
-  if (!sock || connectionStatus !== 'connected') return 'deferred';
-  const fState = focusLock._state();
-  const focusJid = fState.focusJids && fState.focusJids[0];
-  if (!focusJid){ pushLog('info','selftest','focus group not resolved yet — deferring'); return 'deferred'; }
-  if (!focusLock.isGroupLinkVerified()) pushLog('warn','selftest','group 2FA not confirmed yet — proceeding on the persisted JID (link check continues in background)');
-
-  deploySelfTestDone = true;
-  /* ── Step 1: fetch the slot roster + KICK OFF the 5-query verification ──
-   * v92.9.30 REBUILD (the boss: the old list was "poorly constructed") —
-   * numbered, grouped by type, per-section caps. v92.9.42 upgrade (the
-   * boss: "i want all links verified if they are working with 5 different
-   * queries each to be sure"): the roster MESSAGE now waits for the
-   * scraper's verification job — every enabled slot searched with 5
-   * generic queries; image slots must even pass the byte gate. Only
-   * slots that scored ≥3/5 make the group message. */
-  const slotsByType = { image: [], gif: [], video: [], music: [] };
-  let totalSites = 0;
-  try {
-    const r = await axios.get(SCRAPER_URL + '/my-links', { timeout: 20000 });
-    for (const l of (r.data && r.data.links) || []){
-      if (l && l.enabled !== false && Object.prototype.hasOwnProperty.call(slotsByType, l.type)) slotsByType[l.type].push(l);
-    }
-  } catch (e) { pushLog('warn','selftest','active-links fetch failed: ' + e.message); }
-  totalSites = slotsByType.image.length + slotsByType.gif.length + slotsByType.video.length + slotsByType.music.length;
-  const VERIFY5 = (process.env.VERIFY_QUERIES || 'amateur,hot,new,african,big').split(',').map(s => s.trim()).filter(Boolean).slice(0, 5);
-  let verifyReqOk = false;
-  try {
-    const vr = await axios.post(SCRAPER_URL + '/verify-links', { queries: VERIFY5 }, { timeout: 30000, validateStatus: () => true });
-    verifyReqOk = vr.status === 200 && vr.data && vr.data.ok;
-    pushLog('info','selftest', verifyReqOk
-      ? 'link verification running on scraper: ' + (vr.data.slots || '?') + ' slots × ' + (vr.data.queries || '?') + ' queries (job ' + (vr.data.jobId || '') + ')'
-      : 'verify-links answered ' + vr.status + ' — roster falls back to unverified');
-  } catch (e) { pushLog('warn','selftest','verify-links unreachable: ' + e.message); }
-  let verify = null;                             /* the pushed verification report */
-  const VERIFY_WAIT_MS = 18 * 60 * 1000;         /* scraper probes 78 slots × 5 — budget-capped at 13min */
-
-  /* ── Step 2: 10s later — 5 images, DIFFERENT sites, 5s apart ── */
-  await sleepMs(10000);
-  /* v92.9.36: the self-test IS a media request by definition (boss-ordered
-   * deploy check) — mark the chat so chatWantsMedia() is true even with
-   * the ephemeral-disk activation state blank. Belt + braces on top of
-   * the wire boundary's adminLane exemption. */
-  markMediaRequest(focusJid);
-  const picks = [];
-  const seenHosts = new Set();
-  for (const s of slotsByType.image){
-    try { const h = new URL(s.url).hostname.replace(/^www\./, ''); if (seenHosts.has(h)) continue; seenHosts.add(h); } catch (e) {}
-    picks.push(s);
-    if (picks.length >= 5) break;
-  }
-  const results = [];
-  for (let i = 0; i < picks.length; i++){
-    const slot = picks[i];
-    const label = selftestSlotLabel(slot);
-    let delivered = null;
-    try {
-      /* pinned per-site hunt: single-entry myLinks — ONLY this site answers */
-      const r = await axios.post(SCRAPER_URL + '/search', { query: SELFTEST_QUERY, myLinks: [slot.url] }, { timeout: 60000 });
-      const imgs = (r.data && r.data.images) || [];
-      if (imgs.length){
-        const okSend = await sendImageSafe(focusJid, imgs[0], '🧪 deploy test ' + (i + 1) + '/' + picks.length + ' — ' + label, 2, 'slow', 'group', true, { quietFail: true, nsfw: true, adminTrigger: true, activationConfirm: true });
-        if (okSend) delivered = imgs[0];
-      }
-    } catch (e) { pushLog('warn','selftest','site test failed (' + label + '): ' + e.message); }
-    results.push({ label: label, ok: !!delivered });
-    pushLog(delivered ? 'success' : 'warn', 'selftest', 'site ' + (i + 1) + '/' + picks.length + ' ' + label + ': ' + (delivered ? 'DELIVERED ✓' : 'no delivery ✗'));
-    if (i < picks.length - 1) await sleepMs(5000);
-  }
-
-  /* ── Step 3: THE VERIFIED ROSTER — every line proved by 5 searches ──
-   * The bot awaits the scraper's push (POST /internal/verify-result);
-   * on timeout or an old scraper without the endpoint, the unverified
-   * roster still goes out so the group is never left blind. */
-  const SECTION_CAP  = 40;                       /* per-type lines — the whole roster stays readable */
-  const SECTION_ICON = { video: '▶', image: '🖼', gif: '🎞', music: '♪' };
-  const SECTION_NAME = { video: 'VIDEOS', image: 'IMAGES', gif: 'GIFS', music: 'MUSIC' };
-  let linksText = null;
-  let verifiedCount = 0, failedCount = 0, verifyMs = 0;
-  if (verifyReqOk){
-    try {
-      verify = await new Promise((resolve, reject) => {
-        verifyResultWaiter = { resolve, reject };
-        setTimeout(() => { if (verifyResultWaiter){ verifyResultWaiter = null; reject(new Error('timeout ' + Math.round(VERIFY_WAIT_MS / 60000) + 'min')); } }, VERIFY_WAIT_MS);
-      });
-      verifyMs = verify.ms || 0;
-      const VERIFY_MIN = 3;                      /* ≥3 of 5 searches answered = working */
-      const byType = { video: [], image: [], gif: [], music: [] };
-      for (const r of verify.results || []){
-        if (!r || !r.url) continue;
-        /* v92.9.42b: MUSIC gets a fairer bar — generic queries ('amateur',
-         * 'hot'…) prove nothing about song-search sites (their real queries
-         * are song names, and many blogs stream via players, not raw .mp3).
-         * One honest page-with-media answer keeps a music slot listed;
-         * image/gif/video slots need 3 — that is where the logo junk lives. */
-        const min = r.type === 'music' ? 1 : VERIFY_MIN;
-        if ((r.score || 0) >= min && byType[r.type]) byType[r.type].push(r); else failedCount++;
-      }
-      verifiedCount = byType.video.length + byType.image.length + byType.gif.length + byType.music.length;
-      const vSection = (t) => {
-        const arr = byType[t] || [];
-        if (!arr.length) return SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ': none verified';
-        const head = SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ' — ' + arr.length + ' verified';
-        const lines = arr.slice(0, SECTION_CAP).map((s, i) => '  ' + (i + 1) + '. ' + selftestSlotLabel(s) + ' — ' + s.score + '/5 ✓');
-        return head + '\n' + lines.join('\n');
-      };
-      linksText = '✅ DEPLOY CHECK — ' + verifiedCount + ' of ' + (verifiedCount + failedCount) + ' sites verified working (' + VERIFY5.length + ' searches each' + (verifyMs ? ', ' + Math.round(verifyMs / 1000) + 's' : '') + ')\n' +
-        '─────────────────\n' +
-        ['video', 'image', 'gif', 'music'].map(vSection).join('\n─────────────────\n') + '\n' +
-        '─────────────────\n' +
-        (failedCount ? '🚫 ' + failedCount + ' sites failed the ' + VERIFY5.length + '-search check — hidden from this list\n' : '') +
-        'Try: "send 5 pics of…" · "video of…" · "gif of…" — bare "next" pulls the next batch.';
-    } catch (e) {
-      pushLog('warn','selftest','verification wait ' + e.message + ' — roster falls back to unverified');
-    }
-  }
-  if (!linksText){
-    /* fallback: the v92.9.30 unverified roster (scraper old / verify timed out) */
-    const sectionBlock = (t) => {
-      const arr = slotsByType[t] || [];
-      if (!arr.length) return SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ': none active';
-      const head = SECTION_ICON[t] + ' ' + SECTION_NAME[t] + ' — ' + arr.length + ' active' + (arr.length > SECTION_CAP ? ' (showing first ' + SECTION_CAP + ')' : '');
-      const lines = arr.slice(0, SECTION_CAP).map((s, i) => '  ' + (i + 1) + '. ' + selftestSlotLabel(s));
-      return head + '\n' + lines.join('\n');
-    };
-    linksText = '✅ DEPLOY CHECK — ' + totalSites + ' active sites (unverified — verification unavailable)\n' +
-      '─────────────────\n' +
-      ['video', 'image', 'gif', 'music'].map(sectionBlock).join('\n─────────────────\n') + '\n' +
-      '─────────────────\n' +
-      'Try: "send 5 pics of…" · "video of…" · "gif of…" — bare "next" pulls the next batch.';
-  }
-  try {
-    await sendBuffer(focusJid, { text: linksText.slice(0, 4000) }, 2, 'slow', 'group', true, { adminTrigger: true });
-    pushLog('success','selftest','active-links list sent to the verified focus group (' +
-      (verifiedCount ? verifiedCount + ' verified, ' + failedCount + ' hidden — ' + VERIFY5.length + ' queries each, ' + Math.round((verifyMs || 0) / 1000) + 's' : 'unverified fallback') + ')');
-  } catch (e) { pushLog('warn','selftest','links list send refused: ' + e.message); }
-
-  /* ── Step 4: report to the ADMIN ONLY ── */
-  const passed = results.filter(r => r.ok);
-  const failed = results.filter(r => !r.ok);
-  const report = '🧪 Deploy self-test done.\n' +
-    'Group: ' + (focusLock.isGroupLinkVerified() ? '2FA ✓ (link+JID)' : 'JID-persisted (2FA pending)') + '\n' +
-    'Admin 2FA: ✓ (number+phone-JID)\n' +
-    'Active sites: ' + totalSites + ' · Images delivered: ' + passed.length + '/' + results.length +
-    (verifiedCount ? '\nLink verification: ' + verifiedCount + ' verified / ' + failedCount + ' failed (' + VERIFY5.length + ' queries each, ' + Math.round(verifyMs / 1000) + 's)' : '\nLink verification: unavailable — roster sent unverified') + '\n' +
-    (passed.length ? '✓ ' + passed.map(r => r.label).join(', ') + '\n' : '') +
-    (failed.length ? '✗ no delivery: ' + failed.map(r => r.label).join(', ') : '');
-  try {
-    await sendBuffer(ADMIN_JID, { text: report.slice(0, 1500) }, 2, 'auto', 'admin', false, { adminTrigger: true });
-    pushLog('success','selftest','report sent to admin: ' + passed.length + '/' + results.length + ' sites delivered');
-  } catch (e) { pushLog('warn','selftest','admin report failed: ' + e.message); }
+  pushLog('info','selftest','removed by boss order — no deploy tests, no deploy messages');
   return 'done';
 }
-function armDeploySelfTest(){
-  if (deploySelfTestDone) return;
-  deploySelfTest().then(function(state){
-    if (state === 'done'){
-      /* v92.9.31: persist the once-per-deploy marker (survives OOM
-       * restarts of THIS deploy; the next deploy's fresh disk wipes it). */
-      try {
-        const tag = process.env.RENDER_GIT_COMMIT;
-        if (tag){
-          fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
-          fs.writeFileSync(path.join(__dirname, 'data', 'selftest-marker.json'), JSON.stringify({ tag: tag, ts: new Date().toISOString() }));
-        }
-      } catch(_e){}
-      return;
-    }
-    if (state === 'deferred' && ++deploySelfTestTries <= 10) setTimeout(armDeploySelfTest, 60000);
-  }).catch(function(e){
-    pushLog('warn','selftest','attempt failed: ' + e.message);
-    if (++deploySelfTestTries <= 10) setTimeout(armDeploySelfTest, 60000);
-  });
-}
+function armDeploySelfTest(){ /* v95: gone — deploys send NOTHING to groups */ }
 
 /* ══════════════════════════════════════════════════════════════
  *  WELCOME / GOODBYE
@@ -6413,9 +6453,29 @@ function scheduleGroupJoins(){
          * group": the fresh group gets the invite card of every OTHER
          * group the bot is in (name + blank line + link = icon preview). */
         const _promoTarget = res;
-        setTimeout(function(){
+        const _promoT = setTimeout(function(){
           promoteAllGroups(_promoTarget).catch(function(e){ pushLog('warn','promote','after-join invites failed: ' + e.message); });
-        }, 45 * 1000 + Math.floor(Math.random() * 45000)).unref && (function(){})();
+        }, 45 * 1000 + Math.floor(Math.random() * 45000)); if (_promoT.unref) _promoT.unref();
+        /* v95: AND the NEW group's own card rides into EVERY other active
+         * group (the boss: "after every join bot sends an invite to each
+         * group"). name + blank line + link → WhatsApp icon preview.
+         * Ban-safe: 25 groups max per join, 4-8s between sends. */
+        const _revT = setTimeout(async function(){
+          try {
+            let _code = null;
+            try { _code = await sock.groupInviteCode(res); } catch(_e){}
+            if (!_code) _code = item.code;
+            const _card = (subject || 'New group') + '\n\nhttps://chat.whatsapp.com/' + _code;
+            const _tgts = [...joinedGroups.keys()].filter(function(j){ return j.endsWith('@g.us') && j !== res
+              && accessCtl.isGroupActive(j) && !accessCtl.isBlockedChat(j, getGroupName(j)); });
+            let _sent = 0;
+            for (const _t of _tgts.slice(0, 25)){
+              try { await sendBuffer(_t, { text: _card }, 3, 'slow', 'group', false); _sent++; } catch(_e){}
+              await sleepMs(4000 + Math.floor(Math.random() * 4000));
+            }
+            pushLog('success', 'invite', 'New-group invite broadcast — ' + _sent + ' group(s) got "' + (subject || 'new group') + '"');
+          } catch(e){ pushLog('warn', 'invite', 'new-group broadcast failed: ' + e.message); }
+        }, 20 * 1000 + Math.floor(Math.random() * 20000)); if (_revT.unref) _revT.unref();
       }
     } catch(e){
       dailyStats.failed++; joinRunStats.failed++;
@@ -6441,7 +6501,7 @@ function scheduleGroupJoins(){
       } else {                                              /* inside a batch → human-ish gap */
         const gap = JOIN_IN_BATCH_GAP_MS[0] + Math.floor(Math.random() * (JOIN_IN_BATCH_GAP_MS[1] - JOIN_IN_BATCH_GAP_MS[0]));
         joinNextActionAt = Date.now() + gap;
-        pushLog('info','join','next join in ' + Math.round(gap / 60000) + ' min (' + joinBatchLeft + ' left in this batch)');
+        pushLog('info','join','next join in ' + Math.round(gap / 1000) + 's (' + joinBatchLeft + ' left in this batch)');
       }
       const now = Date.now();
       for (const [k, t] of recentJoinAttempts){ if (now - t > 60 * 60 * 1000) recentJoinAttempts.delete(k); }
@@ -7618,7 +7678,15 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
   const senderJid = isGroup ? ((msg && msg.key && msg.key.participant) || chatJid) : chatJid;
   /* v67: replyFn lets the SCHOOL account reuse this whole command set
    * while replying through its own socket. */
-  const reply = (opts && opts.replyFn) ? opts.replyFn : ((t)=>adminReply(chatJid, t));
+  /* v95 STATUS-LEAK FIX — the boss: "its sending wrong information it
+   * sent status to the group its not supposed to do that". Diagnostic
+   * cards (status/diag/jobs/flow/count/groups/inbox/ping/sitehealth/
+   * listener/providers/brain/help/radar/sched) NEVER land in a group
+   * chat again — typed in a group, they answer in the boss's DM.
+   * Group actions (!here, !join, !engage…) keep their in-place effects. */
+  const DIAG_CMD_RE = /^(status|diag|jobs|flow|count|groups|inbox|dms|ping|sitehealth|listener|providers|aitest|help|fullhelp|allcmds|commands|brain|sched|radar)$/;
+  const _diagTarget = (isGroup && DIAG_CMD_RE.test(cmd)) ? (adminDmTargets()[0] || chatJid) : chatJid;
+  const reply = (opts && opts.replyFn) ? opts.replyFn : ((t)=>adminReply(_diagTarget, t));
   logRepeatedCmd(cmd, chatJid);
 
   /* v66: school instance = read-only monitor. Mass-messaging, joining,
@@ -9241,7 +9309,8 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         '\n\nRe-probe now: !sitehealth check');
       break;
     }
-    default: await reply('Unknown: !'+cmd+'\n\nSend !help.');
+    /* v95: unknown-command noise never goes into a member group chat */
+    default: await adminReply(isGroup ? (adminDmTargets()[0] || chatJid) : chatJid, 'Unknown: !'+cmd+'\n\nSend !help.');
   }
   } catch(e){
     pushLog('error','admin','!'+cmd+' threw: '+e.message);
@@ -9672,6 +9741,20 @@ async function brainHandleGroup(chatJid, dec, opts){
   const isAdmin = !!(opts && opts.isAdmin);
   const nsfwWin = !!(opts && opts.nsfwWin);
   const senderJid = (opts && opts.senderJid) || '';
+  /* ═══ v95 ONE-GROUP RULE — the boss: "the ai only responds to one group
+   * my main group, no dms, only main group — thats where all the other
+   * features work. In the other groups it just enters more and more
+   * groups until infinity and it just searches in the chats for things
+   * searched for, and i as the admin am the only one who can broadcast
+   * on those groups." Outside the MAIN group: AI chatter ONLY on a
+   * mention/reply/bot-name (or from the boss); media features are
+   * main-group-only; everything else stays a silent harvester. ═══ */
+  const _isMain = (chatJid === mainGroupJid);
+  const _mentioned = !!(opts && opts.mentioned);
+  if (!_isMain){
+    if (dec.action === 'chat' && !_mentioned && !isAdmin) return true;
+    if (['music','gif','video','media','pic','download','link'].includes(dec.action) && !isAdmin) return true;
+  }
 
   /* ═══ v92 DOWNLOADS ARE SEPARATE FROM AI CONVERSATIONS ═══
    * The boss: "make sure the downloads are separate from the AI
@@ -9805,7 +9888,11 @@ async function brainHandleGroup(chatJid, dec, opts){
         scraperSearch(q, nsfw, null, localCat(senderJid, chatJid, opts && opts.lang)));
       const r = qr.result;
       if (r.ok && r.images.length){
-        await sendImageSafe(chatJid, r.images[0], '', 3, 'slow', 'group', true, { nsfw: nsfw === true });
+        /* v95 ALBUM — one query's album goes out as ONE clean set */
+        rememberSearch(chatJid, 'image', r.images, q);
+        const _aN = Math.max(3, Math.min(10, r.images.length));
+        const _sent = await sendRelevantBatch(chatJid, _aN, { taskType: 'group', album: true, nsfw: nsfw === true });
+        if (!_sent) await sendImageSafe(chatJid, r.images[0], '', 3, 'slow', 'group', true, { nsfw: nsfw === true, quietFail: true });
         resetDailyStats(); dailyStats.picsSent++;
         if (nsfw) dailyStats.nsfwSent++;
         return true;
@@ -10495,6 +10582,18 @@ async function handleMessage(msg){
       try {
         const dec = await brain.aiDecide(text, { mode:'admin', senderName:pushName, isGroup,
           recent: isGroup ? recentGroupLines(chatJid) : undefined });
+        /* v95 STATUS-LEAK FIX — "How are you" from the boss used to be
+         * synthesized into "!status" and the FULL DIAGNOSTIC CARD (bot
+         * number, LIDs, queue, radar stats) went into a member group
+         * (live leak: Cum chat 2027-01-01 14:33). Chatting must NEVER
+         * become a diagnostic command; those run only from explicit
+         * !commands, and handleAdminCommand DMs them anyway. */
+        const synthDiag = dec && dec.action === 'command' && dec.command
+          && /^(status|diag|jobs|flow|count|groups|inbox|dms|ping|sitehealth|listener|providers|aitest|help|fullhelp|allcmds)$/i.test(String(dec.command));
+        if (synthDiag){
+          pushLog('info','brain','admin synth diagnostic refused (v95 status-leak fix) — treated as chat');
+          dec = { action: 'chat' };
+        }
         if (dec && dec.action === 'command' && dec.command){
           const synth = '!' + dec.command + (dec.args ? ' ' + dec.args : '');
           const hitB = contentBlocked(synth);
@@ -11322,7 +11421,7 @@ async function connectBot(){
             '· Site pick: add site:<name|#> to any ask (e.g. site:afghan) · !vidsites · !picsites · !gifsites\n' +
             '· Persian: !help persian · Persian songs: .play <خواننده>\n' +
             '· Groups stay silent until you activate one (say .play inside it)\n' +
-            '· Deploy self-test: after every deploy the active-sites list + 5 site-pinned test pics go to the group, report to admin (DEPLOY_SELFTEST=0 to disable)\n' +
+            '· Deploy self-test: REMOVED (v95 boss order — no deploy tests, no deploy messages)\n' +
             '· Video sites: ' + vsCount + (vsDefault ? ' (default: ' + vsDefault + ')' : '') + ' · full menu: !fullhelp'
           });
           if (sent?.key?.id) markBotSent(sent.key.id);
@@ -12150,6 +12249,13 @@ async function serveUniversalCommand(chatJid, senderJid, text, isAdmin, mode){
      * group the boss activated (sendBuffer enforces it too, but bailing
      * here keeps rejected-send noise out of the logs). */
     if (!accessCtl.isGroupActive(chatJid)) return false;
+    /* ═══ v95 ONE-GROUP RULE — the boss: "people in MY group have access
+     * to searching messages, jobs, grouplinks, channels, contacts…
+     * all the other features work ONLY in the main group". Member
+     * commands (help, game, search, media) are main-group-only now;
+     * the other joined groups are silent harvesters. The boss keeps
+     * full control everywhere (admins bypass this whole block). ═══ */
+    if (chatJid !== mainGroupJid) return false;
   }
 
   const t0 = text.trim();
@@ -12184,6 +12290,15 @@ async function serveUniversalCommand(chatJid, senderJid, text, isAdmin, mode){
   /* ═══ v94 GAMES — .game / .truth / .dare / .spicy / .party / .q N
    * Numbered bank + AI-invented games. Everyone in served chats. ═══ */
   if (/^[.!](game|games|truth|dare|spicy|party|q)\b/i.test(t0)){
+    /* v95 weekend tournament control — .game start / stop / skip / session */
+    const _sess = /^[.!]game\s+(start|stop|skip|session|status)\s*$/i.exec(t0);
+    if (_sess){
+      try {
+        const outS = await TORD.command(_sess[1].toLowerCase(), chatJid, senderJid, isAdmin);
+        if (outS) await sendBuffer(chatJid, { text: outS }, 2, 'fast', mode, true);
+      } catch(e){ try { pushLog('warn', 'games', 'session cmd failed: ' + e.message); } catch(_e){} }
+      return true;
+    }
     try {
       const out = await gamesCtl.handleGamesCommand(chatJid, senderJid, t0, { isAdmin, mode });
       if (out) await sendBuffer(chatJid, { text: out }, 2, 'fast', mode, true);

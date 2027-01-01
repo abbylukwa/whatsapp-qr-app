@@ -36,6 +36,12 @@ const FOCUS_INVITE = (process.env.FOCUS_GROUP_INVITE || 'HGW3IdVbDJyImOgp1BFqT7'
 
 let adminJid = '';                       /* set at boot from server config */
 let focusJids = new Set();               /* resolved group JID(s) */
+/* v94 MULTI-GROUP SERVICE — the bot lives in every group the boss joined
+ * and activated. The predicate is supplied by server.js and is fail-closed:
+ * only groups on the whitelist + activated by the boss pass. Tests that do
+ * not set it keep the strict one-group lock exactly as before. */
+let groupPredicate = null;
+function setGroupPredicate(fn){ groupPredicate = typeof fn === 'function' ? fn : null; }
 /* v93.5.0 — the boss's LID(s), pinned from server config (HARDCODED_ADMIN_LIDS
  * + admin_lids.json). A 1:1 chat arriving as bare '@lid' is allowed when its
  * base is HERE — no resolver guesswork, fail-closed for everyone else. */
@@ -165,7 +171,12 @@ function isAllowedJid(jid){
     const pnBase  = (lidResolver && lidResolver(base)) || null;
     return !!(pnBase && adminJid && (String(pnBase) + '@s.whatsapp.net') === adminJid);
   }
-  return focusJids.has(jid);
+  if (focusJids.has(jid)) return true;
+  /* v94: an activated, whitelisted group is approved by the boss */
+  if (dom === 'g.us' && groupPredicate){
+    try { return !!groupPredicate(jid); } catch (e) { return false; }
+  }
+  return false;
 }
 
 /* ── per-USER sessions ─────────────────────────────────────────── */
@@ -213,4 +224,4 @@ function detectSpec(text){
 const PREVIEW_RE = /^(preview|previews|show me|tarisa|پیش نمایش|vista previa|aperçu|превью|預覽|pratinjau|অাগের)\s*$/i;
 function isPreviewRequest(text){ return PREVIEW_RE.test(String(text || '').trim()); }
 
-module.exports = { setAdminJid, setAdminLids, setLidResolver, addFocusJid, resolveInviteCode, verifyGroupLink, isGroupLinkVerified, verifyAdmin2FA, isAllowedJid, noteRequester, peekRequester, rememberUserSession, getUserSession, adoptUserSession, capVideoCount, detectSpec, isPreviewRequest, _state: () => ({ adminJid, focusJids: [...focusJids], linkVerified, lastGroupVerifyAt, adminLids: [...adminLidSet] }) };
+module.exports = { setAdminJid, setAdminLids, setLidResolver, setGroupPredicate, addFocusJid, resolveInviteCode, verifyGroupLink, isGroupLinkVerified, verifyAdmin2FA, isAllowedJid, noteRequester, peekRequester, rememberUserSession, getUserSession, adoptUserSession, capVideoCount, detectSpec, isPreviewRequest, _state: () => ({ adminJid, focusJids: [...focusJids], linkVerified, lastGroupVerifyAt, adminLids: [...adminLidSet] }) };

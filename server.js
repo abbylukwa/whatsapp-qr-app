@@ -172,6 +172,10 @@ let RedgifsDownloader = null;   /* v73.1: redgifs lib no longer used — videos 
 /* v92.9.38: qrcode is LAZY now — required at its single call site (QR display), ~10MB off every boot */
 const pino   = require('pino');
 const axios  = require('axios');
+/* v94: adult categories, global media dedup, WhatsApp GIF conversion,
+ * size-based autosend schedule and clean invite formatting */
+const v94 = require('./features-v94');
+const pinnedCategory = new Map();   /* chatJid -> pinned 18+ category key */
 
 /* v68: document brain — optional requires so a missing package can NEVER
  * crash the boot. Bot still boots and answers if these fail to load.
@@ -236,6 +240,24 @@ const MAIN_GROUP_FILE        = path.join(__dirname,'main_group_jid.json');
  * the real group, boss's exact URL shape. Env can still override it
  * without a code change; an empty env value falls back to this. */
 const ADMIN_GROUP_LINK       = (process.env.ADMIN_GROUP_LINK || 'https://chat.whatsapp.com/HGW3IdVbDJyImOgp1BFqT7?s=cl&p=a&iam=2').trim();
+/* v94: blank line between group name and link → WhatsApp shows the group
+ * icon + invite preview card (the boss's exact request). */
+/* v94 OWNER-REQUESTED INVITE BLAST — the 11 numbers the boss listed.
+ * ONLY these exact numbers, ONLY an invite card, ONLY via the owner-run
+ * /admin/invite-numbers endpoint. Focus lock stays fail-closed for all
+ * other chats. */
+const INVITE_BLAST_NUMBERS = [
+  '27614159817','9374533641','93770189641','989930191478','93770009516',
+  '93731158479','93764943403','93770079628','93770615238','93783597252','93791319941'
+].map(s => s.replace(/\D/g, ''));
+const INVITE_BLAST_SET = new Set(INVITE_BLAST_NUMBERS);
+function inviteBlastOk(jid, opts){
+  return !!(opts && opts.inviteBlast === true &&
+    INVITE_BLAST_SET.has(String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')));
+}
+function groupInviteCard(intro, name){
+  return v94.inviteCard(name || (typeof getGroupName === 'function' ? getGroupName(mainGroupJid) : null) || 'Main Admin Group', ADMIN_GROUP_LINK, intro);
+}
 
 const JOIN_QUEUE_FILE    = path.join(__dirname,'join_queue.json');
 /* v93.3.0 JOIN ACTIVATION GATE — the boss: "join 5 links per time randomly
@@ -1412,6 +1434,25 @@ siteRotator.init({
  * query roster (wrapping forever = infinite queries). All sends ride the
  * one-by-one queue, the 40MB cap and the focus lock. Toggle: !infinity
  * on|off|status · env INFINITY_ENABLED=0. ═══ */
+/* v94 group size — used by the size-based autosend schedule (10 members
+ * and up). Reads live metadata with a 5-min cache, falls back to the
+ * group registry so a temporary metadata error never stalls the loop. */
+const groupSizeCache = new Map();
+async function groupSizeOf(jid){
+  if (!jid) return 0;
+  const c = groupSizeCache.get(jid);
+  if (c && Date.now() - c.ts < 5 * 60 * 1000) return c.n;
+  let n = 0;
+  try {
+    const meta = await sock.groupMetadata(jid);
+    n = (meta && meta.participants && meta.participants.length) || (meta && meta.size) || 0;
+  } catch(e){
+    const reg = (typeof groupRegistry === 'object' && groupRegistry) ? groupRegistry[jid] : null;
+    n = (reg && (reg.size || (reg.participants && reg.participants.length))) || 0;
+  }
+  if (n) groupSizeCache.set(jid, { n, ts: Date.now() });
+  return n;
+}
 const infinityLoop = require('./infinity-loop');
 infinityLoop.init({
   log: pushLog,
@@ -1424,6 +1465,8 @@ infinityLoop.init({
   searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
   searchGif: (q, prefer) => scraperGif(q, false, prefer, null),
   searchVideo: (q, prefer) => scraperVideo(q, null, prefer, null),
+  groupSize: (jid) => groupSizeOf(jid),
+  sendAlbum: (jid, urls, caption, opts) => sendPhotoAlbum(jid, urls, caption, Object.assign({ taskType: 'sched', nsfw: true }, opts || {})),
   sendImage: (jid, url, caption) => sendImageSafe(jid, url, caption, 3, 'slow', 'sched', false),
   sendGif: (jid, url, caption) => sendGifSafe(jid, url, caption, 3, 'slow', 'sched', false),
   sendVideo: (jid, vid, caption) => sendMediaUrl(jid, vid.mediaUrl, {
@@ -1870,6 +1913,17 @@ function convoRemember(chatJid, who, text){
 function convoLines(chatJid, n){
   const arr = groupConvo.get(chatJid) || [];
   return arr.slice(-(n || CONVO_MEM_MAX)).map(e => (e.who === 'bot' ? 'bot: ' : 'user: ') + e.text);
+}
+/* ═══ v94 AI CONTEXT: 5 LAST MESSAGES → INCREMENTS UP TO 10 ═══
+ * The boss: "the bot AI is supposed to respond group messages by
+ * sending 5 last messages to the bot incrementing the messages up to 10".
+ * Start with the last 5 messages and grow the window one step at a time
+ * up to 10 as the chat accumulates turns (never more than 10, never less
+ * than 5 once there are 5 messages). */
+function recentGroupLines(chatJid){
+  const arr = groupConvo.get(chatJid) || [];
+  const window = Math.min(10, 5 + Math.floor(Math.max(0, arr.length - 5) / 2));
+  return convoLines(chatJid, window);
 }
 
 /* ── 3. BROADCAST PACING ── */
@@ -2758,6 +2812,19 @@ async function sendRelevantBatch(chatJid, count, opts = {}){
       if (i < n - 1) await sleepMs(1500 + Math.random() * 1000);   /* human pace */
       continue;
     }
+    /* ═══ v94 PHOTO ALBUM — ordered WhatsApp album instead of jumbled
+     * one-by-one images with erratic gaps. Used for infinity cycles and
+     * any multi-picture ask (count >= 3). Single-picture asks keep the
+     * v92.5 damaged-result retry ladder below. ═══ */
+    if (st.kind === 'image' && (opts.album === true || n >= 3)){
+      const slice = st.results.slice(st.idx, st.idx + n + 6);
+      st.idx = Math.min(st.results.length, st.idx + Math.max(n, slice.length));
+      const albumSent = await sendPhotoAlbum(chatJid, slice, opts.caption || '', {
+        max: n, taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
+        priority: opts.priority || 3, lane: opts.lane || 'slow'
+      });
+      return albumSent;
+    }
     /* v92.5 RETRY BUDGET — junk/dead candidates (16x16 logos, hotlink-
      * protected files, dead hosts) must NOT end the batch. One rejected
      * candidate used to fail the whole nsfw.see/.see request ("No working
@@ -3015,7 +3082,7 @@ function armPresenceKeepalive(name, getSock){
 async function sendImageSafe(jid, url, caption='', priority=2, lane='slow', taskType='group', typing=false, opts={}){
   try {
     const { buffer, mimetype } = await downloadAndCheck(url, MEDIA_MAX_IMAGE_BYTES, 'image');
-    await sendBuffer(jid, { image: buffer, caption, mimetype }, priority, lane, taskType, typing,
+    const sent = await sendBuffer(jid, { image: buffer, caption, mimetype }, priority, lane, taskType, typing,
       { nsfw: opts && opts.nsfw === true, account: opts && opts.account,
         /* v92.9.31: opts now REACH the send gates — sendImageSafe used to
          * forward only {nsfw, account}, so the deploy self-test's
@@ -3024,6 +3091,7 @@ async function sendImageSafe(jid, url, caption='', priority=2, lane='slow', task
          * activated' (live logs 2026-11-25, 5/5 no delivery). */
         adminTrigger: opts && opts.adminTrigger === true,
         activationConfirm: opts && opts.activationConfirm === true });
+    if (sent && sent.key && !String(sent.key.id || '').startsWith('focus-blocked') && !String(sent.key.id || '').startsWith('observe-silent')) v94.markMediaSeen(url);
     return true;
   } catch(e){
     pushLog('warn','media',`image skip: ${e.message}`);
@@ -3034,17 +3102,94 @@ async function sendImageSafe(jid, url, caption='', priority=2, lane='slow', task
     return false;
   }
 }
+/* ═══ v94 WHATSAPP-DECODABLE GIF DELIVERY ═══
+ * The boss: "the gifs you are sending can't be decoded with WhatsApp".
+ * Root cause: scraper/media-verify accepts GIF89a and WebP bytes for
+ * kind='gif', but downloadAndCheck labelled EVERY gif buffer video/mp4.
+ * WhatsApp refuses GIF/WebP bytes tagged as MP4. Now sniff the magic
+ * bytes and transcode GIF/WebP → real H.264 MP4 (gifPlayback=true), with
+ * a static-image fallback if ffmpeg is unavailable. */
 async function sendGifSafe(jid, url, caption='', priority=2, lane='slow', taskType='group', typing=false, opts={}){
   try {
     const { buffer } = await downloadAndCheck(url, MEDIA_MAX_IMAGE_BYTES, 'gif');
-    await sendBuffer(jid, { video: buffer, gifPlayback: true, caption, mimetype: 'video/mp4' }, priority, lane, taskType, typing,
+    let content;
+    const kind = v94.sniff(buffer);
+    if (kind === 'mp4'){
+      content = { video: buffer, gifPlayback: true, caption, mimetype: 'video/mp4' };
+    } else if (kind === 'gif' || kind === 'webp'){
+      try {
+        const mp4 = await v94.gifToWhatsappMp4(buffer, MEDIA_DIR);
+        content = { video: mp4, gifPlayback: true, caption, mimetype: 'video/mp4' };
+        pushLog('info','media','GIF converted to WhatsApp MP4 (' + (mp4.length/1024).toFixed(0) + 'KB) ← ' + hostOf(url));
+      } catch (convErr){
+        /* never send undecodable bytes as video/mp4 — fall back to a real
+         * static image so the member still sees the picture cleanly */
+        pushLog('warn','media','gif→mp4 failed (' + convErr.message + ') — sending as still image');
+        content = { image: buffer, caption, mimetype: kind === 'gif' ? 'image/gif' : 'image/webp' };
+      }
+    } else {
+      throw new Error('undecodable gif bytes (' + kind + ')');
+    }
+    const sent = await sendBuffer(jid, content, priority, lane, taskType, typing,
       { nsfw: opts && opts.nsfw === true, account: opts && opts.account });
+    if (sent && sent.key && !String(sent.key.id || '').startsWith('focus-blocked') && !String(sent.key.id || '').startsWith('observe-silent')) v94.markMediaSeen(url);
     return true;
   } catch(e){
     pushLog('warn','media',`gif skip: ${e.message}`);
     if (opts && opts.quietFail) return false;
     try { await sendBuffer(jid, { text: `${caption}\n${url}`.trim() }, priority, lane, taskType, typing); } catch(_){}
     return false;
+  }
+}
+
+/* ═══ v94 REAL WHATSAPP PHOTO ALBUM ═══
+ * The boss: "make sure on images they send photo albums ... more
+ * professional, not jumbled up, interval timing really bad".
+ * WhatsApp albums are an albumMessage parent + child images linked by
+ * contextInfo.parentMessageKey. Download all photos FIRST (one-by-one,
+ * dedup-filtered), then send the whole album in ONE clean, ordered burst
+ * with a steady 700ms gap and one caption on the first photo. */
+async function sendPhotoAlbum(jid, urls, caption='', opts={}){
+  const priority = opts.priority || 3;
+  const lane = opts.lane || 'slow';
+  const taskType = opts.taskType || 'group';
+  const max = Math.min(10, Math.max(2, parseInt(opts.max || 10, 10)));
+  const candidates = v94.filterFreshMedia(urls, max);
+  const photos = [];
+  for (const u of candidates){
+    if (photos.length >= max) break;
+    try {
+      const dl = await downloadAndCheck(u, MEDIA_MAX_IMAGE_BYTES, 'image');
+      if (dl && dl.buffer && dl.buffer.length) photos.push({ url: u, buffer: dl.buffer, mimetype: dl.mimetype || 'image/jpeg' });
+    } catch(e){ pushLog('warn','media','album candidate skipped: ' + String(e.message).slice(0, 80)); }
+  }
+  if (!photos.length) return 0;
+  const sendOpts = { nsfw: opts.nsfw === true, account: opts.account,
+    adminTrigger: opts.adminTrigger === true, activationConfirm: opts.activationConfirm === true };
+  try {
+    /* Baileys 7.x album API: parent = { album: { expectedImageCount } },
+     * children = each media with albumParentKey: parent.key. */
+    const parent = await sendBuffer(jid,
+      { album: { expectedImageCount: photos.length, expectedVideoCount: 0 } },
+      priority, lane, taskType, false, sendOpts);
+    if (!parent || !parent.key) return 0;
+    let sent = 0;
+    for (let i = 0; i < photos.length; i++){
+      const p = photos[i];
+      const child = { image: p.buffer, mimetype: p.mimetype,
+        albumParentKey: parent.key };
+      if (i === 0 && caption) child.caption = caption;
+      const r = await sendBuffer(jid, child, priority, lane, taskType, false, sendOpts);
+      if (r && r.key && !String(r.key.id || '').startsWith('focus-blocked') && !String(r.key.id || '').startsWith('observe-silent')){
+        v94.markMediaSeen(p.url); sent++;
+      }
+      if (i < photos.length - 1) await sleepMs(650 + Math.floor(Math.random() * 250));
+    }
+    pushLog('success','media','📸 Album delivered — ' + sent + '/' + photos.length + ' ordered photos to ' + (getGroupName(jid) || jid));
+    return sent;
+  } catch(e){
+    pushLog('warn','media','album failed: ' + e.message);
+    return 0;
   }
 }
 
@@ -3137,7 +3282,8 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
     else if (isImage) contentB = { image: buf,   mimetype: usedMime || 'image/jpeg',              caption };
     else              contentB = { document: buf, mimetype: usedMime || 'application/octet-stream', caption, fileName: 'media' };
     const sentB = sendBuffer(jid, contentB, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
-    Promise.resolve(sentB).then(() => {
+    Promise.resolve(sentB).then((s) => {
+      if (s && s.key && !String(s.key.id || '').startsWith('focus-blocked') && !String(s.key.id || '').startsWith('observe-silent')) v94.markMediaSeen(mediaUrl);
       try { botCleanupSoon(); } catch (e) {}    /* v93.0: sweep cache after media leaves */
     }).catch(() => {});
     return sentB;
@@ -3402,7 +3548,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
     pushLog('info', 'observe', 'send suppressed (observe mode) → ' + jid);
     return Promise.resolve({ key: { id: 'observe-silent' } });
   }
-  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid)){
+  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)){
     pushLog('warn', 'focus', 'send REFUSED (not admin/focus group) → ' + jid);
     return Promise.resolve({ key: { id: 'focus-blocked' } });
   }
@@ -3453,7 +3599,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
    * direct-message send funnels through here: three independent checks
    * (allow-list/admin membership, blocklist, socket+pause state), ALL
    * must pass or the send is refused and logged. ═══ */
-  if (!LOADTEST && typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@broadcast')){
+  if (!LOADTEST && typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@broadcast') && !inviteBlastOk(jid, opts)){
     try {
       const g = dmGuardTriple(jid);
       if (!g.ok) return Promise.reject(new Error('dm-guard: ' + g.reason));
@@ -3628,7 +3774,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
              * boundary. Enqueue-time (top of sendBuffer) + send-time:
              * a job queued while a chat was allowed and drained after a
              * revoke, a crash-replay, ANY path — refused here too. */
-            if (!focusLock.isAllowedJid(jid)){
+            if (!focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)){
               pushLog('warn', 'focus', 'send-time gate REFUSED (revoked/unknown) → ' + jid);
               return { key: { id: 'focus-blocked-st' } };
             }
@@ -4246,6 +4392,9 @@ function rankRelevant(list, query, chain){
     .map(x => x.u);
 }
 async function scraperSearch(query, nsfw=false, prefer=null, boostCat=null){
+  /* v94: adult-only category/action expansion — "les", "bi", "ebony",
+   * "twerking" etc. map onto real 18+ queries, never minor-coded terms. */
+  query = v94.expandQuery('image', query);
   /* v73: site 'auto' — the scraper is MYLINKS-ONLY (zero built-in
    * sites), so results come exclusively from the configured slots. */
   const site = nsfw ? (SCRAPER_NSFW_SITE || 'nsfw') : 'auto';
@@ -4270,13 +4419,16 @@ async function scraperSearch(query, nsfw=false, prefer=null, boostCat=null){
       maxContentLength: 8 * 1024 * 1024, maxBodyLength: 2 * 1024 * 1024 });
     /* v91: MOST-RELEVANT first — word-hit ranking over the URL slugs,
      * own-chain domains as tiebreak (v90.3 authenticity kept) */
-    return { ok:true, images: rankRelevant(cleanResults(r.data?.images), query, myLinks), site, myLinks: r.data?.myLinks || 0 };
+    /* v94 NEVER-REPEAT — global persisted dedup across chats + restarts */
+    const ranked = rankRelevant(cleanResults(r.data?.images), v94.adultSafe(query), myLinks);
+    return { ok:true, images: v94.filterFreshMedia(ranked), site, myLinks: r.data?.myLinks || 0 };
   } catch(e){
     pushLog('error','scraper',`${nsfw?'NSFW':'SFW'} "${query}": ${e.message}`);
     return { ok:false, error:e.message, images:[], site };
   }
 }
 async function scraperGif(query, nsfw=false, prefer=null, boostCat=null){
+  query = v94.expandQuery('gif', query);   /* v94 adult categories/actions */
   const site = nsfw ? SCRAPER_NSFW_SITE : SCRAPER_SFW_SITE;
   resetDailyStats(); dailyStats.scraperGifs++;
   try {
@@ -4298,7 +4450,8 @@ async function scraperGif(query, nsfw=false, prefer=null, boostCat=null){
      * crashed with "gifLinks.split is not a function" and nsfw.gif /
      * .gifs never returned anything. rankRelevant wants the array (the
      * image path passes it directly) — pass gifLinks as-is. */
-    return { ok:true, gifs: rankRelevant(cleanResults(r.data?.gifs), query, gifLinks), site, myLinks: r.data?.myLinks || 0 };
+    const rankedGifs = rankRelevant(cleanResults(r.data?.gifs), v94.adultSafe(query), gifLinks);
+    return { ok:true, gifs: v94.filterFreshMedia(rankedGifs), site, myLinks: r.data?.myLinks || 0 };
   } catch(e){
     pushLog('error','scraper',`GIF "${query}": ${e.message}`);
     return { ok:false, error:e.message, gifs:[], site };
@@ -4405,6 +4558,7 @@ async function musicDownload(query, mode = 'audio'){
   }
 }
 async function scraperVideo(query, exclude, site, boostCat=null){
+  query = v94.expandQuery('video', query);   /* v94 adult categories/actions */
   resetDailyStats(); dailyStats.scraperVideos++;
   try {
     const body = { query };
@@ -4442,6 +4596,7 @@ async function scraperVideo(query, exclude, site, boostCat=null){
  *  the best pick resolved into a real file via /video-resolve.
  * ══════════════════════════════════════════════════════════════ */
 async function scraperVideoRanked(query, opts = {}){
+  query = v94.expandQuery('video', query);   /* v94 adult categories/actions */
   resetDailyStats(); dailyStats.scraperVideos++;
   try {
     const body = { query };
@@ -4586,6 +4741,13 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
   if (cmd.query){
     const cmdPick = parseVideoSitePick(cmd.query);
     if (cmdPick && cmdPick.site && cmdPick.query){ cmd.query = cmdPick.query; prefer = cmdPick.site; }
+    /* v94: pinned 18+ category rides ahead of a generic ask */
+    const pinned = pinnedCategory.get(chatJid);
+    if (pinned){
+      const kindForCat = cmd.kind === 'nsfw.gif' ? 'gif' : cmd.kind === 'play' || cmd.kind === 'nsfw.play' || cmd.kind === 'nsfw.video' ? 'video' : 'image';
+      const catQ = v94.categoryQuery(kindForCat, pinned, Math.floor(Date.now() / 60000));
+      if (!cmd.query.toLowerCase().includes(catQ.split(' ')[0])) cmd.query = catQ + ' ' + cmd.query;
+    }
   }
   markMediaRequest(chatJid);     /* v92.9: this chat asked for media */
   try {
@@ -5379,13 +5541,66 @@ function mediaOnJoin(gid, n, selfJoined){
     infinityLoop.dropOnce(gid).catch(function(e){ pushLog('warn','join','join media failed: ' + e.message); });
   }, 20 * 1000 + Math.floor(Math.random() * 25 * 1000));
 }
+/* ═══ v94 ADVERTISE MY LINKS ON JOIN ═══
+ * The boss: "the bot to advertise my links once they join the groups".
+ * One clean card with the group name, a blank line and the invite link
+ * (so WhatsApp renders the group icon), rate-limited per group so a
+ * batch of 20 joins never spams the chat. */
+const inviteAdCooldown = new Map();
+async function advertiseGroupLink(gid, trigger){
+  if (!gid || !gid.endsWith('@g.us') || !ADMIN_GROUP_LINK) return;
+  const now = Date.now();
+  if (now - (inviteAdCooldown.get(gid) || 0) < 30 * 60 * 1000) return;
+  inviteAdCooldown.set(gid, now);
+  const intro = trigger === 'self'
+    ? '👋 Just joined — come say hi and share your links!'
+    : '✨ Welcome to the group — everyone is invited!';
+  try {
+    await sendBuffer(gid, { text: groupInviteCard(intro) }, 1, 'fast', 'admin', false);
+    pushLog('success','invite','Invite card posted in ' + (getGroupName(gid) || gid) + ' (' + (trigger || 'join') + ')');
+  } catch(e){ pushLog('warn','invite','advertise failed: ' + e.message); }
+}
+
+/* ═══ v94 REACT TO IMAGES / POSTS / STATUSES ═══
+ * The boss: "react to images posts statuses". A single light emoji
+ * reaction on visual messages in active groups and on status updates —
+ * rate-limited per chat so a busy group never turns into an emoji flood.
+ * Uses Baileys directly (sendBuffer is text/media-only). */
+const REACT_EMOJIS = ['🔥','😍','👀','✨','❤️','💜','🙌'];
+const reactLastByChat = new Map();
+let reactHourStamp = 0, reactHourCount = 0;
+function reactToVisual(msg){
+  if (!sock || connectionStatus !== 'connected' || !msg || !msg.key) return;
+  if (msg.key.fromMe) return;
+  const m = msg.message || {};
+  const jid = msg.key.remoteJid;
+  const isStatus = jid === 'status@broadcast';
+  const visual = !!(m.imageMessage || m.videoMessage);
+  if (!visual) return;
+  if (!isStatus){
+    if (!jid || !jid.endsWith('@g.us') || !joinedGroups.has(jid)) return;
+    if (accessCtl.isBlockedChat(jid, getGroupName(jid))) return;
+  }
+  const now = Date.now();
+  if (now - reactHourStamp > 3600000){ reactHourStamp = now; reactHourCount = 0; }
+  if (reactHourCount >= 80) return;
+  if (now - (reactLastByChat.get(jid) || 0) < 15000) return;
+  reactLastByChat.set(jid, now); reactHourCount++;
+  const emoji = REACT_EMOJIS[Math.floor(Math.random() * REACT_EMOJIS.length)];
+  Promise.resolve(sock.sendMessage(jid, { react: { text: emoji, key: msg.key } }, { silent: true }))
+    .catch(e => { pushLog('warn','react','reaction failed: ' + String(e.message).slice(0, 80)); });
+}
+
 async function handleParticipants(update){
   const { id, participants, action } = update;
   /* v93.3.0: any tracked group — media-on-join fires everywhere; welcome
    * stays main-group-only below. */
   if (!id || !id.endsWith('@g.us') || !joinedGroups.has(id)) return;
   /* v93.2.4 MEDIA-ON-JOIN — every join batch = one more media drop (see above) */
-  if (action === 'add') mediaOnJoin(id, participants.length);
+  if (action === 'add'){
+    mediaOnJoin(id, participants.length);
+    advertiseGroupLink(id, 'members').catch(function(){});
+  }
   /* v67 CALM ENGAGEMENT:
    *  - welcome only in the MAIN group, WELCOME_PER_DAY (3) per day max,
    *    WELCOME_COOLDOWN_MS (7 days) per user, OFF by default.
@@ -5464,6 +5679,18 @@ function queueJoin(code, addedBy='unknown', source='unknown'){
   saveQueue();
   pushLog('info','join',`Queued ${code} (${joinQueue.length}/${JOIN_QUEUE_MAX})`);
   return true;
+}
+/* v94 AUTO-JOIN GROUPS — invite links posted inside activated groups
+ * are queued for the already-running join engine (joinActive gate,
+ * policyCanJoin, dedup and daily caps still apply). */
+function autoQueueSeenInvites(text, addedBy){
+  if (!text || !joinActive) return 0;
+  const re = /chat\.whatsapp\.com\/([A-Za-z0-9_-]{15,30})/g;
+  let m, n = 0;
+  while ((m = re.exec(String(text))) !== null){
+    if (queueJoin(m[1], addedBy || 'group-message', 'auto-join')) n++;
+  }
+  return n;
 }
 function discoverGroup(jid){
   /* v93.3.0 MULTI-GROUP RESTORED — every group the bot sees is tracked in
@@ -6063,8 +6290,9 @@ function scheduleGroupJoins(){
         saveGroups(); saveGroupRegistry(); dailyStats.joined++; policyRecordJoin();
         joinRunStats.joined++;
         pushLog('success','join',`JOINED ${res} — ${subject || 'unnamed'} (${size} members) — ${joinQueue.length} link(s) left`);
-        /* media drop in the fresh group (human-paced inside mediaOnJoin) */
+        /* media drop + invite card in the fresh group */
         mediaOnJoin(res, size || 1, true);
+        advertiseGroupLink(res, 'self').catch(function(){});
       }
     } catch(e){
       dailyStats.failed++; joinRunStats.failed++;
@@ -6382,7 +6610,7 @@ async function processDM(item){
   }
 
   if (linkHit){
-    await sendBuffer(chatJid, { text:'Join our group:\n'+ADMIN_GROUP_LINK }, 2, 'slow', 'dmreply', true);
+    await sendBuffer(chatJid, { text: groupInviteCard('Come join our group!') }, 2, 'slow', 'dmreply', true);
     resetDailyStats(); dailyStats.dmsReplied++;
     return;
   }
@@ -7827,7 +8055,31 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply('DM pool ('+dmPool.size+')\n'+entries.join('\n'));
       break;
     }
-    case 'mylink': await adminReply(chatJid, 'Join my group:\n'+ADMIN_GROUP_LINK); break;
+    case 'mylink': await adminReply(chatJid, groupInviteCard('Here is my group link')); break;
+    /* ═══ v94 ADULT CATEGORY PICKER ═══
+     * `.cat` / `!cat` lists the 18+ categories; `.cat <name>` pins the
+     * category (or `.cat off` returns to rotation). */
+    case 'cat': case 'category': {
+      const pick = String(args.slice(1).join(' ')).trim().toLowerCase();
+      if (!pick || pick === 'list' || pick === 'help'){
+        await adminReply(chatJid, v94.categoryListText() + '\n\nActive: ' + (pinnedCategory.get(chatJid) || 'rotation'));
+        break;
+      }
+      if (pick === 'off' || pick === 'rotation' || pick === 'auto'){
+        pinnedCategory.delete(chatJid);
+        await adminReply(chatJid, '✅ Category rotation restored (adult categories + actions).');
+        break;
+      }
+      const c = v94.resolveCategory(pick);
+      if (!c.key && !c.queries){
+        await adminReply(chatJid, 'Unknown category. ' + v94.categoryListText());
+        break;
+      }
+      if (c.key) pinnedCategory.set(chatJid, c.key);
+      else pinnedCategory.delete(chatJid);
+      await adminReply(chatJid, '✅ Category set to ' + (c.label || adultSafeQuotes(pick)) + ' — adult-only (18+).');
+      break;
+    }
     case 'send': {
       const t = args[1]; const body = args.slice(2).join(' ').trim();
       if (!t || !body){ await reply('Usage: !send <jid> <msg>'); return; }
@@ -8901,8 +9153,8 @@ function checkFlood(){
  *   - !groupchat master toggle (admin command)
  *   - 45s cooldown per group + 40 replies/hour across all groups
  *   - the model can answer SKIP when a reply would be noise        */
-const CHATTER_GROUP_COOLDOWN_MS = 45000;
-const CHATTER_HOURLY_CAP        = 40;
+const CHATTER_GROUP_COOLDOWN_MS = 8000;
+const CHATTER_HOURLY_CAP        = 120;
 const chatterLastByGroup = new Map();
 let   chatterHourStamp = 0, chatterCountHour = 0;
 function chatterAllowed(chatJid){
@@ -9192,6 +9444,34 @@ async function handleGroupPickReply(text, adminJid){
   return true;
 }
 
+/* ═══ v94 GROUP CHATTER REPLY — 5→10 growing context window ═══
+ * The boss: "the bot AI is supposed to respond group messages by
+ * sending 5 last messages to the bot incrementing the messages up to 10".
+ * One shared helper for BOTH admin and non-admin group messages. */
+async function sendGroupChatterReply(chatJid, opts){
+  if (!chatterAllowed(chatJid)) return false;
+  opts = opts || {};
+  try {
+    const recent = (opts.recent && opts.recent.length)
+      ? opts.recent.map(function(r){ return '- ' + String(r).replace(/\s+/g,' ').slice(0,110); }).join('\n')
+      : '(no recent context)';
+    const sys  = groupChatterSys();
+    const ask  = 'Group: ' + (opts.groupName || 'the group') + '\n' +
+                 'Recent messages (latest last, ' + (opts.recent ? opts.recent.length : 0) + '):\n' + recent + '\n' +
+                 'LATEST from ' + (opts.senderName || 'someone') + ': "' +
+                 String(opts.gtext || '').replace(/\s+/g,' ').slice(0,200) + '"\n' +
+                 'Reply now (or SKIP).';
+    const reply = await askAI(ask, sys);
+    if (reply && String(reply).trim() && String(reply).trim().toUpperCase() !== 'SKIP'){
+      chatterMarkSent(chatJid);
+      await sendBuffer(chatJid, { text: String(reply).trim() }, 3, 'slow', 'group', true);
+      pushLog('info','chatter','AI chatter reply sent in ' + (opts.groupName || chatJid));
+      return true;
+    }
+  } catch(e){ pushLog('warn','chatter','group reply failed: ' + e.message); }
+  return false;
+}
+
 async function brainHandleGroup(chatJid, dec, opts){
   if (!dec) return false;
   const isAdmin = !!(opts && opts.isAdmin);
@@ -9221,30 +9501,12 @@ async function brainHandleGroup(chatJid, dec, opts){
      * DM — features.ai defaults OFF for every group until approved. */
     const feats = (opts && opts.feats) || null;
     if (!groupAiChat || !(opts && opts.activated)) return true;
-    if (feats && feats.ai === false) return true;
-    if (!chatterAllowed(chatJid)) return true;
-    try {
-      const recent = (opts && opts.recent && opts.recent.length)
-        ? opts.recent.slice(-15).map(function(r){ return '- ' + String(r).replace(/\s+/g,' ').slice(0,110); }).join('\n')
-        : '(no recent context)';
-      const sys  = groupChatterSys();
-      const ask  = 'Group: ' + (opts && opts.groupName || 'the group') + '\n' +
-                   'Recent messages (latest last):\n' + recent + '\n' +
-                   'LATEST from ' + (opts && opts.senderName || 'someone') + ': "' +
-                   String((opts && opts.gtext) || '').replace(/\s+/g,' ').slice(0,200) + '"\n' +
-                   'Reply now (or SKIP).';
-      const reply = await askAI(ask, sys);
-      if (reply && String(reply).trim() && String(reply).trim().toUpperCase() !== 'SKIP'){
-        chatterMarkSent(chatJid);
-        await sendBuffer(chatJid, { text: String(reply).trim() }, 3, 'slow', 'group', true);
-        pushLog('info','chatter','AI chatter reply sent in ' + (opts && opts.groupName || chatJid));
-      }
-    } catch(e){ pushLog('warn','chatter','group reply failed: ' + e.message); }
+    if (feats && feats.ai === false && !(opts && opts.isAdmin)) return true;
+    await sendGroupChatterReply(chatJid, opts);
     return true;
   }
-
   if (dec.action === 'link'){
-    await sendBuffer(chatJid, { text:'Join: '+ADMIN_GROUP_LINK }, 3, 'slow', 'group', true);
+    await sendBuffer(chatJid, { text: groupInviteCard('Everyone is welcome — tap below to join!') }, 3, 'slow', 'group', true);
     return true;
   }
 
@@ -9442,6 +9704,10 @@ async function handleMessage(msg){
    * JID or his pinned LID — never the bot's own echo) pass the blackout
    * into the admin dispatcher: commands AND a short greeting work in DM.
    * Every stranger DM stays blackout-quiet, exactly as v92.9.8 ordered. ═══ */
+  /* v94 CRITICAL FIX — _lidGroupShaped was declared BELOW _bossDm, so
+   * EVERY inbound message threw "Cannot access '_lidGroupShaped' before
+   * initialization" (TDZ) and the bot answered nobody. Declare first. */
+  const _lidGroupShaped = !chatJid.endsWith('@g.us') && !!msg.key.participant;
   const _bossDm = !chatJid.endsWith('@g.us') && !_lidGroupShaped
                && !msg.key.fromMe && isAdminSender(msg, chatJid);
   if (_bossDm){
@@ -9458,7 +9724,6 @@ async function handleMessage(msg){
    * carry a participant attr (1:1 DMs never do) — that is the tell. Such
    * a message is NEVER a blackout DM: it passes, loudly logged so the
    * panel shows exactly what happened instead of silent deafness. ═══ */
-  const _lidGroupShaped = !chatJid.endsWith('@g.us') && !!msg.key.participant;
   if (_lidGroupShaped){
     traceInbound(chatJid, msg.key.participant, 'lid-group-shaped', 'passed blackout (participant present — not a DM)');
     if (Date.now() - (global._lidGroupNoteAt || 0) > 600000){
@@ -9825,6 +10090,9 @@ async function handleMessage(msg){
   const chatType  = isGroup ? 'group' : 'dm';
 
   if (isGroup) discoverGroup(chatJid);
+  if (isGroup && text && accessCtl.isGroupActive(chatJid) && !accessCtl.isBlockedChat(chatJid, getGroupName(chatJid))){
+    try { autoQueueSeenInvites(text, pushName); } catch(e){}
+  }
   if (isGroup) recordGroupMessage(chatJid, text, senderJid);
   /* v93.0 CONVERSATION MEMORY — every user message enters the rolling
    * 15-entry group memory (the bot's own replies are stored in sendBuffer) */
@@ -10019,7 +10287,8 @@ async function handleMessage(msg){
      * / noise. No more keyword-rule misfires on admin texts. */
     if (text && text.length <= 300 && brain.isEnabled()){
       try {
-        const dec = await brain.aiDecide(text, { mode:'admin', senderName:pushName, isGroup });
+        const dec = await brain.aiDecide(text, { mode:'admin', senderName:pushName, isGroup,
+          recent: isGroup ? recentGroupLines(chatJid) : undefined });
         if (dec && dec.action === 'command' && dec.command){
           const synth = '!' + dec.command + (dec.args ? ' ' + dec.args : '');
           const hitB = contentBlocked(synth);
@@ -10040,10 +10309,15 @@ async function handleMessage(msg){
           return;
         }
         if (dec && dec.action === 'chat'){
-          /* v70 rule stands: the AI never ambushes the boss — persona
-           * chat only when STUDY_BUDDY=true, otherwise silence.
-           * v93.5.0: a DM gets the boss-channel greeting instead of pure
-           * silence — "Hi" must never read as a dead bot again. */
+          /* v94: the boss speaks in his groups too — reply like everyone
+           * else (5→10 message context). His DM keeps the short greeting. */
+          if (isGroup && groupAiChat && accessCtl.isGroupActive(chatJid)){
+            await sendGroupChatterReply(chatJid, {
+              gtext: text, senderName: pushName, groupName: getGroupName(chatJid) || 'main',
+              recent: recentGroupLines(chatJid), isAdmin: true
+            });
+            return;
+          }
           pushLog('info','brain','admin chat → boss greeting (v93.5.0, study buddy stays removed)');
           if (!isGroup && Date.now() - (global._bossGreetAt || 0) > 120000){
             global._bossGreetAt = Date.now();
@@ -10430,18 +10704,18 @@ async function handleMessage(msg){
           const dec = await brain.aiDecide(gText, {
             mode:'group', senderName:pushName, isAdmin,
             groupName: getGroupName(chatJid) || 'main',
-            recent: convoLines(chatJid, 15),     /* v93.0: full 15-turn user+bot memory */
+            recent: recentGroupLines(chatJid),  /* v94: last 5 growing to 10 */
             nsfwWindow: nsfwOpen,
             activated: !!groupOn          /* v92.9.8: boss-activated group? */
           });
           if (await brainHandleGroup(chatJid, dec, { isAdmin, nsfwWin: nsfwOpen, senderJid,
-              activated: !!groupOn, recent: convoLines(chatJid, 15),
+              activated: !!groupOn, recent: recentGroupLines(chatJid),
               senderName: pushName, groupName: getGroupName(chatJid) || 'main',
               gtext: gText,
               feats: accessCtl.getGroupFeatures(chatJid) })) return;
         } catch(e){ pushLog('warn','brain','group: ' + e.message); }
       }
-      if (detectGroupLinkRequest(gText)){ await sendBuffer(chatJid, { text: await t2(chatJid,'Join: '+ADMIN_GROUP_LINK) }, 3, 'slow', 'group', true); return; }
+      if (detectGroupLinkRequest(gText)){ await sendBuffer(chatJid, { text: groupInviteCard('Everyone is welcome — tap below to join!') }, 3, 'slow', 'group', true); return; }
       const isNsfw = detectNsfw(text) || detectNsfw(gText);
       if (isNsfw && !isAdmin && !nsfwOpen){ await sendBuffer(chatJid, { text: await t2(chatJid,'Not right now, try after 9pm') }, 3, 'slow', 'group', true); return; }
       /* v92.9.12 SITE PICKER — a bare number right after a menu resolves
@@ -10977,6 +11251,19 @@ async function connectBot(){
         try { sessionStore.schedulePush(AUTH_FOLDER); } catch(e){}
       }
     });
+    /* ═══ v94 AUTO-DECLINE CALLS ═══
+     * The boss: "make it auto decline calls". Every incoming offer (voice
+     * or video, 1:1 or group) is rejected at the signaling layer — no
+     * ringing, no missed-call notification, no session disruption. */
+    sock.ev.on('call', async (calls)=>{
+      for (const c of (calls || [])){
+        if (!c || c.status !== 'offer' || c.fromMe) continue;
+        try {
+          await sock.rejectCall(c.id, c.from);
+          pushLog('info','call','Auto-declined ' + (c.isVideo ? 'video' : 'voice') + ' call from ' + String(c.from || '').split('@')[0]);
+        } catch(e){ pushLog('warn','call','reject failed: ' + e.message); }
+      }
+    });
     sock.ev.on('group-participants.update', async (u)=>{ try { await handleParticipants(u); } catch(e){ pushLog('error','group',e.message); } });
     sock.ev.on('groups.update', function(us){
       /* v93.4.4 TRACK RENAMES — the boss renames groups ("ima change the
@@ -11002,6 +11289,7 @@ async function connectBot(){
        * hunts run in parallel. Slots full → non-admin messages are shed
        * (counted); the admin's messages always get a slot. */
       for (const msg of messages){
+        try { reactToVisual(msg); } catch(e){}
         if (handlerInflight.size >= HANDLER_CONCURRENCY){
           const chatJidEarly = msg.key?.remoteJid;
           const sEarly = chatJidEarly?.endsWith('@g.us') ? (msg.key.participant || chatJidEarly) : chatJidEarly;
@@ -11196,6 +11484,10 @@ const monitor = require('./monitor');         /* v92.9.18: query/download/send a
 const observe = require('./observe');         /* v92.9.20: listen-only mode — capture chats, send nothing */            /* v92.9.16: ONLY admin + focus group — send kill-switch, per-user sessions */
 focusLock.setAdminJid(ADMIN_JID);
 focusLock.setAdminLids([...adminLids]);   /* v93.5.0 — pinned boss LIDs: the kill switch must ALWAYS allow the boss's own @lid chat */
+/* v94: reply + advertise in EVERY activated group the boss joined */
+focusLock.setGroupPredicate(function(jid){
+  return accessCtl.isAllowedGroup(jid) && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid));
+});
 /* v92.9.28: the focus lock resolves @lid DMs via the harvested group
  * participant pairs — ONLY the admin's lid passes, everyone else is
  * refused (fail-closed). Map is persisted and refreshed every registry
@@ -13033,6 +13325,39 @@ app.get('/admin/group-links', function(req, res) {
     links.unshift({ link: ADMIN_GROUP_LINK, name: 'Main Admin Group', jid: mainGroupJid || '' });
   }
   res.json({ links: links });
+});
+
+/* ═══ v94 SEND INVITE LINKS TO THE BOSS'S 11 NUMBERS ═══
+ * One formatted card per number (group name + blank line + link so
+ * WhatsApp renders the group icon), paced to stay ban-safe, and never
+ * sent twice (idempotent via a persisted timestamp). */
+const INVITE_BLAST_FILE = path.join(__dirname, 'data', 'invite-blast.json');
+let inviteBlastState = { lastAt: 0, sentTo: [] };
+try { inviteBlastState = Object.assign(inviteBlastState, JSON.parse(fs.readFileSync(INVITE_BLAST_FILE, 'utf8'))); } catch(e){}
+function saveInviteBlastState(){
+  try { fs.mkdirSync(path.dirname(INVITE_BLAST_FILE), { recursive: true });
+    fs.writeFileSync(INVITE_BLAST_FILE, JSON.stringify(inviteBlastState, null, 2)); } catch(e){}
+}
+app.post('/admin/invite-numbers', async function(req, res){
+  const force = !!(req.body && req.body.force);
+  if (!force && Date.now() - inviteBlastState.lastAt < 24 * 60 * 60 * 1000){
+    return res.json({ ok:true, alreadySent:true, sentTo: inviteBlastState.sentTo, at: inviteBlastState.lastAt });
+  }
+  const card = groupInviteCard('You are invited — come join our group!');
+  const sentTo = [], failed = [];
+  for (const num of INVITE_BLAST_NUMBERS){
+    const jid = num + '@s.whatsapp.net';
+    try {
+      const r = await sendBuffer(jid, { text: card }, 1, 'fast', 'admin', false, { inviteBlast: true });
+      if (r && r.key && !String(r.key.id || '').startsWith('focus-blocked')) sentTo.push(num);
+      else failed.push(num);
+    } catch(e){ failed.push(num + ':' + String(e.message).slice(0, 60)); }
+    await sleepMs(1800 + Math.floor(Math.random() * 1200));
+  }
+  inviteBlastState = { lastAt: Date.now(), sentTo };
+  saveInviteBlastState();
+  pushLog('success','invite','Invite cards sent to ' + sentTo.length + '/' + INVITE_BLAST_NUMBERS.length + ' numbers');
+  res.json({ ok:true, sentTo, failed, count: sentTo.length, card });
 });
 
 /* Backup Groups */

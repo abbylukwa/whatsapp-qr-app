@@ -9194,13 +9194,16 @@ function chatterMarkSent(chatJid){
   chatterCountHour++;
 }
 function groupChatterSys(){
-  return 'You are a friendly member of a WhatsApp group chat (Zimbabwe). ' +
-    'Reply to the LATEST message like a real person would: warm, casual, playful, ' +
-    'ONE or TWO short sentences MAX, matching their language (Shona slang, Ndebele or English). ' +
-    'You may joke, hype people up, answer simple questions or comment on what was said. ' +
+  /* v94.3 — the boss: "only responds in the language or languages spoken in
+   * the group, after 5 to 10 messages refreshers does the same, not to start
+   * a conversation." */
+  return 'You are a member of a WhatsApp group chat who only speaks when spoken to. ' +
+    'Reply ONLY if the LATEST message is clearly directed at you (talks to you, asks you, mentions you or replies to you) — warm, casual, playful, ONE or TWO short sentences MAX. ' +
+    'You NEVER start or join conversations: no unprompted greetings, no jumping into member-to-member banter, no new topics. If it is members talking to each other and you were not addressed, output exactly SKIP. ' +
+    'LANGUAGE: read the recent messages shown (the rolling 5-10 message window, refreshed every time) and reply in the language THE GROUP is speaking — the dominant language of that sample, not necessarily the latest message\'s language; if the sample clearly mixes two languages, match the mix (e.g. Shona-English). ' +
     'HARD RULES: family-safe only (no NSFW/sex talk in groups), no links, no hashtags, ' +
     'never say you are an AI or a bot. If the message is pure spam, a chain forward, ' +
-    'or really not aimed at anyone, output exactly SKIP and nothing else.';
+    'or really not aimed at you, output exactly SKIP and nothing else.';
 }
 /* ═══ v92.9.10 ADMIN APPROVAL ENGINE ═══
  * The boss's rules, verbatim:

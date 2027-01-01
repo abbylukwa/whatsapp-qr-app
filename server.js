@@ -2286,9 +2286,13 @@ function linksArchiveSummary(){
 /* v93.0 USER PRIORITY LANE — every member-facing media request goes
  * through userQueueRun (priority: true) so a live ask is picked before
  * any queued scheduled drop; MAX_ACTIVE=1 keeps the fetch itself
- * strictly one-by-one. */
+ * strictly one-by-one.
+ * v95.1 TOP LANE — the boss's own chats (the main group + his DM) ride
+ * the `top` lane: nothing — scheduled drops AND other groups' live asks —
+ * ever queue-jumps the boss's own group. */
 function userQueueRun(chatJid, kind, query, fn){
-  return mediaQueue.run(chatJid, kind, query, fn, { priority: true });
+  const top = !!(chatJid && (chatJid === mainGroupJid || chatJid === ADMIN_JID));
+  return mediaQueue.run(chatJid, kind, query, fn, { priority: true, top });
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -4737,7 +4741,7 @@ async function scraperSearch(query, nsfw=false, prefer=null, boostCat=null){
      * user did not pick a site. */
     const userPin = (prefer && !/^https?:\/\//i.test(String(prefer))) ? String(prefer).trim() : null;
     const body = { query, site: userPin || site, nsfw: !!nsfw };
-    const myLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV, siteHealth.healthyLinks('images', !!nsfw, null, boostCat)))];
+    const myLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV.filter(u => !siteHealth.isDeadUrl(u)), siteHealth.healthyLinks('images', !!nsfw, null, boostCat)))];
     if (myLinks.length) body.myLinks = myLinks;
     const r = await axios.post(`${SCRAPER_URL}/search`, body, { timeout: 150000,   /* v92.9.9: 45s always lost to the scraper's multi-site ladder → "no pics". Scraper now answers ≤40s (bounded engine) but keep headroom for cold starts. */
       /* v92.9.43: an uncapped response used to balloon the heap — one of the exit-134 paths. */
@@ -4765,7 +4769,7 @@ async function scraperGif(query, nsfw=false, prefer=null, boostCat=null){
     const params = { q: query, site: userPinGif || site };
     /* v72.3: explicit nsfw flag — kept for scraper compatibility. */
     if (nsfw) params.nsfw = '1';
-    const gifLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV, siteHealth.healthyLinks('gifs', !!nsfw, null, boostCat)))];
+    const gifLinks = [...new Set([].concat(resolvePreferUrl(prefer) || [], MY_LINKS_ENV.filter(u => !siteHealth.isDeadUrl(u)), siteHealth.healthyLinks('gifs', !!nsfw, null, boostCat)))];
     if (gifLinks.length) params.myLinks = gifLinks.join(',');
     const r = await axios.get(`${SCRAPER_URL}/gif`, { params, timeout: 90000,   /* v92.9.9: was 30000 — gif hunts walk several slots; 30s killed half the answers */
       maxContentLength: 8 * 1024 * 1024 });
@@ -4892,7 +4896,7 @@ async function scraperVideo(query, exclude, site, boostCat=null){
     /* v87: a registry name/URL passed as `site` rides FIRST in myLinks
      * (the scraper-side slot pick still applies when it knows the name) */
     const preferUrl = resolvePreferUrl(site);
-    const vidLinks = [...new Set([].concat(preferUrl || [], MY_LINKS_ENV, siteHealth.healthyLinks('videos', false, null, boostCat)))];
+    const vidLinks = [...new Set([].concat(preferUrl || [], MY_LINKS_ENV.filter(u => !siteHealth.isDeadUrl(u)), siteHealth.healthyLinks('videos', false, null, boostCat)))];
     if (vidLinks.length) body.myLinks = vidLinks;
     /* v73.1: optional site pick — "yona" / "pornpics" / slot number.
      * Absent = the scraper's file order (YonaYethuu first). */
@@ -4928,7 +4932,7 @@ async function scraperVideoRanked(query, opts = {}){
     if (Array.isArray(opts.exclude) && opts.exclude.length) body.exclude = opts.exclude.slice(-10);
     if (opts.site) body.site = String(opts.site).trim();
     const preferUrl = resolvePreferUrl(opts.site);
-    const vidLinks = [...new Set([].concat(preferUrl || [], MY_LINKS_ENV, siteHealth.healthyLinks('videos', false, null, opts.boostCat || null)))];
+    const vidLinks = [...new Set([].concat(preferUrl || [], MY_LINKS_ENV.filter(u => !siteHealth.isDeadUrl(u)), siteHealth.healthyLinks('videos', false, null, opts.boostCat || null)))];
     if (vidLinks.length) body.myLinks = vidLinks;
     const r = await scrapperFetch('/video-ranked', body, 150000);   /* v92.9.9: was 45000 — ranked hunts walk per-site pages; give the budgeted engine headroom */
     if (!r || !r.success || !Array.isArray(r.results)) throw new Error('scrapper: no ranked results');
@@ -5476,6 +5480,17 @@ function clearMainGroup(){
 function ensureMainGroupActive(){
   if (!mainGroupJid || !mainGroupJid.endsWith('@g.us')) return false;
   if ((process.env.MAIN_GROUP_AUTO_ACTIVATE || '1') === '0') return false;
+  /* v95.1: the boss — "make sure my bot can interact with the people":
+   * AI chatter is ALWAYS on in the boss's own main group, even when the
+   * group was already active (activation alone never set the ai flag, so
+   * the main group sat with features.ai=false and the bot went quiet). */
+  try {
+    const feats = accessCtl.getGroupFeatures(mainGroupJid);
+    if (!feats || !feats.ai){
+      accessCtl.setGroupFeatures(mainGroupJid, { ai: true });
+      pushLog('success','main','MAIN GROUP AI chat switched ON (boss rule v95.1 — the bot interacts with the people)');
+    }
+  } catch(e){ pushLog('warn','main','main-group ai flag failed: ' + e.message); }
   if (accessCtl.isGroupActive(mainGroupJid)) return false;
   try {
     accessCtl.activateGroup(mainGroupJid, { by: 'auto-main', name: getGroupName(mainGroupJid) || 'main group' });
@@ -6333,6 +6348,71 @@ function scheduleGreetings(){
   pushLog('info','system','scheduleGreetings started (MAIN GROUP ONLY, max ' + GREETINGS_PER_DAY + '/day)');
 }
 
+/* ═══ v95.1 DAILY FILE REPORT — the boss: "the bot is not supposed to
+ * send me all logs; they stay online (panel) and auto-clean every day,
+ * but BEFORE cleaning send them to me as ONE text file with all group
+ * links and group members." So at DAILY_REPORT_HOUR (default 22:00
+ * Harare): build ONE .txt (day's stats + every group with its link and
+ * members + every group link seen + the full panel log buffer + the
+ * live message feed), send it to the boss as a document, THEN wipe the
+ * panel buffers. One file a day, zero log spam in between. ═══ */
+async function buildDailyFileReport(today, s){
+  const lines = [];
+  lines.push('BreadBot daily file — ' + today);
+  lines.push('groups: ' + joinedGroups.size + ' · DMs: ' + activeDMs.size + ' · media sent: ' + (s.picsSent + s.videosSent) +
+              ' · broadcasts: ' + s.broadcastsSent + ' · reads: ' + s.readsSent + ' · typings: ' + s.typingsSent +
+              ' · policy blocks: ' + s.policyBlocks + ' · main group: ' + (mainGroupJid || 'NOT SET'));
+  lines.push('');
+
+  /* ── GROUPS + MEMBERS (live WhatsApp metadata, not just the registry) ── */
+  lines.push('== GROUPS + MEMBERS ==');
+  try {
+    const jids = [...new Set([].concat([...joinedGroups.keys()], mainGroupJid ? [mainGroupJid] : []))];
+    for (const jid of jids){
+      let name = getGroupName(jid) || jid, members = [], link = '';
+      try {
+        const meta = await sock.groupMetadata(jid);
+        if (meta && meta.subject) name = meta.subject;
+        members = (meta.participants || []).map(p => String(p.id || '').replace(/@s\.whatsapp\.net$/, ''));
+      } catch (e) {}
+      try {
+        const code = await sock.groupInviteCode(jid);   /* needs the bot to be a participant */
+        if (code) link = 'https://chat.whatsapp.com/' + code;
+      } catch (e) {}
+      lines.push('- ' + name + ' — ' + members.length + ' member(s)' + (link ? ' — ' + link : ''));
+      if (members.length) lines.push('  members: ' + members.join(', '));
+    }
+  } catch (e) {
+    lines.push('(group walk failed: ' + (e && e.message) + ')');
+  }
+
+  /* ── GROUP LINKS SEEN (the radar archive) ── */
+  lines.push('');
+  lines.push('== GROUP LINKS SEEN ==');
+  try {
+    const links = [...linkArchive.values()].sort((a, b) => b.ts - a.ts).slice(0, 300);
+    if (!links.length) lines.push('(none stored yet — post a link and I keep it)');
+    for (const l of links){
+      lines.push('https://chat.whatsapp.com/' + l.code + ' — ' + timeAgoShort(l.ts) + (l.text ? ' — "' + String(l.text).slice(0, 60) + '"' : ''));
+    }
+  } catch (e) {
+    lines.push('(links failed: ' + (e && e.message) + ')');
+  }
+
+  /* ── THE DAY'S LOGS + LIVE MESSAGES (cleared right after the file goes out) ── */
+  lines.push('');
+  lines.push('== LOGS (panel buffer — wiped after this file) ==');
+  for (const e of logBuffer){
+    lines.push('[' + (e.level || '') + '] ' + (e.source || '') + ': ' + String(e.message || '').slice(0, 300));
+  }
+  lines.push('');
+  lines.push('== LIVE MESSAGE FEED ==');
+  for (const m of liveMessages){
+    lines.push(String(m.ts || '') + ' ' + String(m.senderName || m.phone || '?') + ': ' + String(m.text || '').slice(0, 200).replace(/\n/g, ' '));
+  }
+  return lines.join('\n');
+}
+
 function scheduleDailyReport(){
   setInterval(async function(){
     if (!sock || connectionStatus!=='connected') return;
@@ -6343,12 +6423,24 @@ function scheduleDailyReport(){
     lastReportSentDate = today;
     resetDailyStats();
     const s = dailyStats;
+    /* v95.1: ONE text FILE to the boss (logs + group links + members),
+     * then the panel buffers auto-clean for the new day. */
     try {
-      await sock.sendMessage(ADMIN_JID, { text:
-        `Daily ${today}\nGroups: ${joinedGroups.size}\nDMs: ${activeDMs.size}\nDM pool: ${dmPool.size}\nDM replies: ${s.dmsReplied}\nMedia: ${s.picsSent+s.videosSent}\nBroadcasts: ${s.broadcastsSent}\nDeletes: ${s.deletesDone}\nReads: ${s.readsSent}\nTypings: ${s.typingsSent}\nPolicy blocks: ${s.policyBlocks}\nReply rate: ${(replyRate()*100).toFixed(0)}%\nMain group: ${mainGroupJid||'NOT SET'}` });
-    } catch(e){}
+      const report = await buildDailyFileReport(today, s);
+      await sock.sendMessage(ADMIN_JID, {
+        document: Buffer.from(report, 'utf8'),
+        mimetype: 'text/plain',
+        fileName: 'breadbot-daily-' + today + '.txt',
+        caption: '📦 Daily ' + today + ' — groups + links + members + logs. Panel buffers cleared after this file.'
+      });
+    } catch(e){
+      try { await sock.sendMessage(ADMIN_JID, { text: 'Daily ' + today + ' — file build failed (' + (e && e.message) + '); buffers kept.' }); } catch (e2) {}
+      return;
+    }
+    /* auto-clean: only AFTER the file is safely out */
+    try { logBuffer.length = 0; liveMessages.length = 0; } catch (e) {}
   }, 60000);
-  pushLog('info','system','scheduleDailyReport started');
+  pushLog('info','system','scheduleDailyReport started (v95.1: daily FILE to the boss + panel auto-clean)');
 }
 
 /* ═══ v94 CROSS-GROUP INVITES — the boss: "send the link with some space
@@ -7488,94 +7580,49 @@ Everything else (scheduler, ads, broadcasts…):
 
 /* v92.9.9: the old full menu survives as !fullhelp — nothing was deleted,
  * the day-to-day menu above is just quiet now. */
-const FULL_COMMAND_LIST = `BreadBot v92.9.6b — Admin (manager — school buddy removed)
+const FULL_COMMAND_LIST = `BreadBot v95.1 — Admin
 
-ACCESS (v92.9.6 boss rules)
-!mediastats — photos/videos the bot sent, per chat + total
-!grouplist — numbered name+JID list · reply "N" / "N nsfw" / "N off" — SILENT remote activation
-!activegroups — groups the boss activated · !groupoff closes one (run inside it)
-!blockgroup <name|link|jid> — HARD blacklist, the bot NEVER sends there
-!unblockgroup <name> — unblock (KCC Youth Fellowship / KCC Bubble Study are permanent)
-Groups are SILENT until YOU switch one on: .play <song>, nsfw.play … or !help inside it (you only).
+ACCESS
+!mediastats — media sent, per chat + total
+!grouplist — numbered name+JID · reply "N" / "N nsfw" / "N off"
+!activegroups — your activated groups · !groupoff closes one (inside it)
+!blockgroup <name|link|jid> / !unblockgroup <name> — hard blacklist
+Other groups stay SILENT until you switch one on. The MAIN GROUP activates itself.
 
-MAIN GROUP
-!setmain <invite-link>  — resolve link, set as main group
-!setmain                — run inside the group to set it
-!main                   — show current main group
-!clearmain              — unset main group
-!join on                — ACTIVATE the join batches (5 links/run, random order, until all done)
-!join off / status      — stop the batches · see queue + run stats
-!join <invite-link>     — join a group manually (no activation needed)
-!admins                 — list admins in main group
-!registry               — group registry (names + open/blocked)
-!common <phone|lid>     — groups you share with that number
+MAIN GROUP (yours — high priority: its media asks jump every queue)
+!setmain <invite-link> — or run !setmain inside the group
+!main / !clearmain — show / unset
+!join on|off|status — the join batches · !join <link> — join one manually
+!admins / !registry / !common <phone|lid>
 
-CASUAL — no "!" needed in DM:
-"status" · "help" · "pause" · "resume" · "broadcast <msg>"
-"ad <product> | <details>" · "adsend" · "weather" · "groups"
-(force a repeat message: !force <msg>)
+MEDIA + DOWNLOADS (working sites only — dead slots are skipped automatically)
+!pic [n] <q> — most-relevant pics · !gif [n] <q> — gifs · !next walks the rest
+nsfw.play <q> — video, best match first · nsfw.see <q> — pics · nsfw.gif <q>
+.play <song|album> [mp3|mp4] — music (default) or the video version
+!dl <q> / !download <url> / !music <q> · !st <q> — full scraper test, file lands here
+site:<name|#> pins one site — e.g. nsfw.see teen site:afghan
+Site menus: reply just the number ("1") or "2 5" = site 2, five results
+(videos come as a mix of long ones and short ones; say "next" for more)
+
+GAMES + PEOPLE (main group)
+.game — random question · .game truth|dare|party|spicy
+.q <n> — question #n · .game invent <topic> · .game list
+Weekend TORD tournament auto-starts Sat 10:00 (30+ members)
+AI chat is ON in the main group — mention me or reply to me anywhere and I talk
 
 BASICS
-!help / !ping / !status / !jobs / !flow
-  (non-English chat? !help ends with a quick-start in YOUR language — فارسی/عربي built in)
-!test / !testall / !aitest
-!brain on|off|status — AI decision engine (v71.5)
-
-VIDEO DROPS (v72)
-!sched                 — scheduler status
-!sched here            — set THIS group as the main drop group
-!sched on | off        — enable/disable the 6x/day drops
-!sched test            — send one video now
-!sched run             — full 15-video drop now
-!sched queries         — show the query variety pool
-(videos come from YOUR configured video slots (scraper /video) — different query = different video)
-!scraperstatus / !whoami / !stats / !summary
-!logs / !errors / !count / !groups / !inbox / !pending / !dms
-!mode / !groupchat on|off / !teach <word> <reply>
-!providers / !aitest / !cleantemp / !adstatus / !mylink
-!window 20-24|off — active hours · !schedule/!schedules/!unschedule <id>
-(window/schedule/teach/pending and every command above also answer to aliases: !diag=!status · !dms=!inbox · !commands=!help · !search=!pic · !buttons=!menu · !scrapertest=!st · !providers=!aitest · !bcastpicdm/!bcastpicgroup=!bcastpic)
+!help / !ping / !status / !jobs / !stats / !summary / !logs / !groups
+!sched on|off|test — the 6x/day video drops
+!brain on|off|status — the AI decision engine
+Daily 22:00 you get ONE .txt file (logs + group links + members); panel logs auto-clean after it
 
 MESSAGING (cap ${BROADCAST_BATCH_MAX}/run, rotation)
-!broadcast <msg> / !bcgroup <msg> / !bcdm <msg> / !all <msg>
-!ad <title> | <body> | <cta> — build the ad · !bcad — send it
-!send <jid> <msg>
+!broadcast <msg> / !bcgroup <msg> / !bcdm <msg> / !send <jid> <msg>
+!pause / !resume / !offline <mins> / !limit <n> / !unlimit
+!menu — tap-button menus · !tasks — scheduled sends
 
-GROUP MANAGEMENT (main group only)
-!antilink on|off / !welcome on|off / !goodbye on|off
-!setwelcome / !setgoodbye
-!promote / !demote / !kick @user
-!tagall / !mute / !unmute / !lock / !unlock
-
-MEDIA (via intelligent scrapper)
-!pic [n] <q> — top 5 MOST RELEVANT pics (n = 2-5) · !next / !nextpic walks the rest
-!gif [n] <q> — top 5 most relevant gifs · !next / !nextgif walks the rest
-!bcastpic <cap> / !bcastgif <cap> / !allimg <url> | <cap>
-(v91: users can also just say "5 pics of <q>" then "next" for more)
-
-SHORT COMMANDS (v92.2 — no ! needed, work in DM + activated groups)
-nsfw.play <q> — NSFW video, best match first · say "next" for more
-nsfw.see <q> — NSFW pictures · nsfw.gif <q> — NSFW gifs
-.play <song or album> [mp3|mp4] — music audio (default) or video
-(e.g. .play nle full album mp3 · nsfw.play latina · nsfw.see teen)
-
-DOWNLOADS (via intelligent scrapper — ONLY your configured slots, no built-in sites)
-!dl <q> / !download <url> / !music <q>
-!st <name> — FULL scraper test: search → download → sends the file here
-!nsfwvideo <q> [site:<name|#>] / !vidsites / !nsfw <url> · !nsfw on|off|auto (force window) / !nsfwroleplay on|off
-!scrapersearch <q> / !scrapergif <q> — raw endpoint tests
-
-STUDY BUDDY — REMOVED in v92 (the boss took it out; buttons below are the remaining menus)
-!menu — tap-button menus (main · groups · ads)
-!tasks / !canceltask <id> — scheduled sends ("send 5 chess videos to this group by 5pm")
-
-CONTROL
-!pause / !resume / !offline <mins> / !online
-!limit <n> / !unlimit
-
-AI: DMs on the groups account ONLY — never in groups, never on school.
-    Memory: last 5 messages · a greeting (hey/hi/mhoro) = fresh start.
-    Typing: ON. Reads: ON.`;
+CASUAL — no "!" needed in DM:
+"status" · "help" · "pause" · "resume" · "broadcast <msg>" · "groups"`;
 
 function logRepeatedCmd(cmd, chatJid){
   const now = Date.now();
@@ -10547,6 +10594,20 @@ async function handleMessage(msg){
    * window in the logs. Non-admins can never reach this branch, so the
    * group lock bought nothing but silence. ═══ */
   if (isAdmin){
+    /* ═══ v95.1 SITE-MENU PICKS IN THE ADMIN CHAT ═══
+     * 2027-01-01 20:10 the boss replied "1" to an nsfw.play site menu in
+     * his own DM and the download NEVER started: parseCasualAdmin ignores
+     * a bare number, the brain read it as chat → BOSS_GREETING, and the
+     * pick died on the floor. A bare number right after ANY menu now
+     * resolves the pick from the admin chat too — the same runPickedHunt
+     * path the member DMs and groups already use. parsePick only fires
+     * when THIS chat has a pending menu, so plain numbers are still just
+     * numbers the rest of the day. */
+    const bossPick = sitePicker.parsePick(chatJid, text);
+    if (bossPick && bossPick.valid){
+      await runPickedHunt(chatJid, bossPick);
+      return;
+    }
     const mapped = parseCasualAdmin(text);
     if (mapped){
       const hit = contentBlocked(mapped);

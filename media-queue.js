@@ -69,19 +69,24 @@ function pump(){
     if (!q.length) queues.delete(chatJid);
   }
   while (active < MAX_ACTIVE){
-    /* v93.0: PRIORITY lane first — a live member request never waits
-     * behind a scheduled drop, even INSIDE one chat's queue (the searcher
-     * group is both the drop target AND the members' chat); within a
-     * lane, oldest first */
-    let pick = null, pickChat = null, pickIdx = 0;
+    /* v95.1 THREE LANES — the boss: "my group is HIGH priority":
+     *   top (2)      — the boss's own chats (main group + admin DM)
+     *   priority (1)  — live member requests (never behind scheduled drops)
+     *   normal (0)   — scheduled drops and background hunts
+     * Highest lane first; oldest job wins within a lane. */
+    let pick = null, pickChat = null, pickIdx = 0, pickScore = -1;
     for (const [chatJid, q] of queues){
       if (!q.length) continue;
-      const pIdx = q.findIndex(x => x && x.pr);
-      const ci = pIdx === -1 ? 0 : pIdx;
-      const h = q[ci];
-      const hPr = !!(h && h.pr);
-      if (!pick || (hPr && !pick.pr) || (hPr === !!pick.pr && h.enqAt < pick.enqAt)){
-        pick = h; pickChat = chatJid; pickIdx = ci;
+      let bi = 0, bs = 0;
+      for (let i = 0; i < q.length; i++){
+        const x = q[i];
+        if (!x) continue;
+        const sc = (x.tp ? 2 : 0) + (x.pr ? 1 : 0);
+        if (sc > bs){ bs = sc; bi = i; }
+      }
+      const h = q[bi];
+      if (bs > pickScore || (bs === pickScore && h.enqAt < pick.enqAt)){
+        pick = h; pickChat = chatJid; pickIdx = bi; pickScore = bs;
       }
     }
     if (!pick) return;
@@ -138,7 +143,8 @@ function enqueue(chatJid, kind, query, fn, opts){
     let q = queues.get(chatJid);
     if (!q){ q = []; queues.set(chatJid, q); }
     const position = q.length + active + 1;
-    q.push({ key, fn, resolve, reject, enqAt: Date.now(), pr: !!(opts && opts.priority) });
+    q.push({ key, fn, resolve, reject, enqAt: Date.now(),
+             pr: !!(opts && opts.priority), tp: !!(opts && opts.top) });
     pump();
     resolve.__position = position;   /* informational only */
   }).then(r => ({ shared: false, position: 0, result: r }))

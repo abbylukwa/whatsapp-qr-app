@@ -174,6 +174,16 @@ function siteNameByUrl(url){
   return s ? s.name : null;
 }
 
+/* v95.1: quick verdict for ONE url — "the boss: every media must come
+ * from the working websites only". The bot's MYLINKS env slots ride
+ * along on every search raw; the ones the health sweep marked DEAD are
+ * now filtered out at the call site (no wasted 40s fetch on a corpse).
+ * Unknown = not dead (never probed yet → let the scraper try it). */
+function isDeadUrl(url){
+  const h = health[String(url || '')];
+  return !!(h && h.ok === false && (Date.now() - (h.lastCheck || 0)) < DEAD_COOLDOWN_MS);
+}
+
 /* ── full probe sweep (boot / 6h / !sitehealth check) ─────────────────
  * v92.9.30 HALF-HALF: the sweep used to run on the BOT's 512MB instance —
  * ~100 fetches stacked on top of WhatsApp + Chrome + ffmpeg (Render OOM).
@@ -337,7 +347,7 @@ function stop(){ if (timer) clearInterval(timer); timer = null; }
 
 module.exports = {
   init, stop, probeAll, probeSite, markOk, markFail,
-  healthyLinks, siteNameByUrl, summary, perCategory,
+  healthyLinks, isDeadUrl, siteNameByUrl, summary, perCategory,
   categoryByPhone, categoryByLang, categoriesFor,
   loadRegistry, loadHealth, saveHealth,
   REGISTRY_FILE, HEALTH_FILE, registry: () => registry, isLocalOnlyCat

@@ -262,13 +262,34 @@ function credsHash(folder){
   catch (e) { return null; }
 }
 function schedulePush(folder, delayMs){
-  if (pushTimer) return;
+  /* v93.4.6 URGENT PATH — the old gate (`if (pushTimer) return`) made a
+   * short-delay call a silent no-op whenever a routine 90s timer was
+   * pending, and the 90s debounce itself once ate a fresh pairing: the
+   * process crashed inside the window, the gist kept the dead-mark, and
+   * the bot sat on a QR for the whole morning. Now: urgent calls (delay
+   * < 90s — the pairing path) REPLACE any pending timer; routine calls
+   * still never restart one. A failed urgent push retries once at 20s. */
+  const urgent = (delayMs || 90000) < 90000;
+  if (pushTimer){
+    if (!urgent) return;
+    clearTimeout(pushTimer); pushTimer = null;
+  }
   pushTimer = setTimeout(async () => {
     pushTimer = null;
     const h = credsHash(folder);
     if (!h || h === lastPushedHash) return;         /* nothing changed since last push */
     const r = await pushSessionBlob(folder);
     if (r.ok){ lastPushedHash = h; }
+    else if (urgent){
+      pushTimer = setTimeout(async () => {          /* one retry — GitHub blips happen, pairings are precious */
+        pushTimer = null;
+        const h2 = credsHash(folder);
+        if (!h2 || h2 === lastPushedHash) return;
+        const r2 = await pushSessionBlob(folder);
+        if (r2.ok) lastPushedHash = h2;
+      }, 20000);
+      if (pushTimer.unref) pushTimer.unref();
+    }
   }, delayMs || 90000);
   if (pushTimer.unref) pushTimer.unref();
 }

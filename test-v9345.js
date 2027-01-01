@@ -93,7 +93,7 @@ check('group router dispatches all five', /if \(\/\^\(weather\|crypto\|song\|new
   check('image broadcast !bcdm/!bcgroup/all (caption + real bytes)', /\['bcdm','bcgroup','all'\]\.includes\(cmd\)/.test(srv));
 
   console.log('\n── 8. IDENTITY + STATE ──');
-  check('package.json bumped to 93.4.5', require('./package.json').version === '93.4.5');
+  check('package.json version >= 93.4.5', (()=>{const v=require('./package.json').version.split('.').map(Number);return v[0]>93||(v[0]===93&&(v[1]>4||(v[1]===4&&v[2]>=5)));})());
   check('main_group_jid.json holds the REAL group (stub purged)', fs.readFileSync(path.join(__dirname, 'main_group_jid.json'), 'utf8').trim() === '120363428275203283@g.us');
   const acc = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'access-state.json'), 'utf8'));
   check('access-state: no stub activations left', !acc.activeGroups['120000000000001@g.us'] && !!acc.activeGroups['120363428275203283@g.us']);

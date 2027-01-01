@@ -6752,6 +6752,63 @@ function weatherLine(w){
 /* ══════════════════════════════════════════════════════════════
  *  SELF-MONITOR (v66) — health checks + error prediction
  * ══════════════════════════════════════════════════════════════ */
+/* ═══ v93.4.6 CRASH BLACK-BOX + MEMORY GUARD ═══
+ * The morning outage: the process crashed ~2min after the boss paired,
+ * Render restarted it silently, the gist still held the dead session and
+ * the bot sat on a QR for 20+ minutes — "even as an admin its not
+ * working". TWO defenses:
+ *   1. BLACK-BOX — every uncaughtException / unhandledRejection writes
+ *      data/last-crash.json (error + RSS + last 30 panel log lines) and
+ *      says its name on stderr (Render log) BEFORE dying, so the next
+ *      crash self-documents instead of leaving a QR mystery. Uncaught
+ *      exceptions exit(1) after a 1.2s flush — Render restarts, the
+ *      session restores from the gist (v93.4.6 pairing backup), NO QR.
+ *      Unhandled rejections no longer kill the process at all.
+ *   2. MEMORY GUARD — a 60s RSS tick parks the media engines at 400MB
+ *      (infinity downloads were the suspected OOM source) so the box
+ *      never tips over the 512MB cap while the boss is mid-conversation.
+ * ══════════════════════════════════════════════════════════════ */
+function crashBox(kind, err){
+  try {
+    const mem = process.memoryUsage();
+    const report = { ts:new Date().toISOString(), kind: kind,
+      message: err && (err.message || String(err)) || '?',
+      stack: err && err.stack ? String(err.stack).slice(0,2000) : '',
+      rssMB: Math.round(mem.rss/1048576), heapMB: Math.round(mem.heapUsed/1048576),
+      uptimeS: Math.round(process.uptime()), connection: connectionStatus,
+      lastLogs: logBuffer.slice(-30).map(e => e.ts + ' [' + e.level + '][' + e.source + '] ' + e.message) };
+    try { fs.mkdirSync(path.join(__dirname,'data'),{recursive:true}); fs.writeFileSync(path.join(__dirname,'data','last-crash.json'), JSON.stringify(report,null,2)); } catch(e){}
+    console.error('[CRASH-BOX][' + kind + '] ' + report.message + ' | rss ' + report.rssMB + 'MB | uptime ' + report.uptimeS + 's');
+    return report;
+  } catch(e){ return null; }
+}
+process.on('unhandledRejection', function(err){ crashBox('unhandledRejection', err); });
+process.on('uncaughtException', function(err){
+  const rep = crashBox('uncaughtException', err);
+  try { pushLog('error','crash','uncaughtException: ' + (rep && rep.message) + ' — crash report saved; restarting (session restores from the gist, no QR needed).'); } catch(e){}
+  setTimeout(function(){ try { process.exit(1); } catch(e){} }, 1200);
+});
+function startMemoryGuard(){
+  setInterval(function(){
+    try {
+      const mem = process.memoryUsage().rss / 1048576;
+      if (mem > 400 && !global._memParkedAt){
+        global._memParkedAt = Date.now();
+        try { infinityLoop.setEnabled(false); } catch(e){}
+        pushLog('warn','health','MEMORY GUARD: ' + mem.toFixed(0) + 'MB RSS (cap 512MB) — parked the infinity media engine to keep the box alive. It resumes next boot; replies and commands are unaffected.');
+      } else if (mem <= 320 && global._memParkedAt && Date.now() - global._memParkedAt > 600000){
+        global._memParkedAt = null;
+        pushLog('info','health','Memory back to ' + mem.toFixed(0) + 'MB — parked state cleared (engines resume next boot; parked-is-safe beats auto-resume).');
+      }
+      if (mem > 450 && Date.now() - (global._memWarnAt || 0) > 300000){
+        global._memWarnAt = Date.now();
+        pushLog('warn','health','High memory: ' + mem.toFixed(0) + 'MB RSS — restart recommended');
+      }
+    } catch(e){}
+  }, 60 * 1000).unref();
+  pushLog('info','health','Memory guard started (60s tick — parks media engines at 400MB, crash black-box armed)');
+}
+
 function startSelfMonitor(){
   setInterval(function(){
     try {
@@ -10570,6 +10627,17 @@ async function connectBot(){
         const QRCode = require('qrcode');   /* v92.9.38 lazy — loads on first QR only */
         qrDataUri = await QRCode.toDataURL(qr);
         connectionStatus = 'qr';
+        /* v93.4.6 DEAF-NO-MORE #2 — the boss watched the panel feed (full of
+         * the PREVIOUS boot's messages) while the new boot sat on an unscanned
+         * QR for 20+ minutes and concluded "still not working". A QR nobody
+         * scans is TOTAL deafness: zero upserts, zero sends. Scream it on the
+         * feed itself, once per boot, so a dead feed can never read as live. */
+        if (!global._qrScreamedThisBoot){
+          global._qrScreamedThisBoot = true;
+          pushLiveMessage({ id:'qrwait-'+Date.now(), ts:new Date().toISOString(), chatJid: ADMIN_JID, chatType:'system',
+            senderJid: botJid, senderName:'CONNECTION', phone: ADMIN_PHONE, mediaType:'system', isAdmin:true,
+            text:'🔴 NOT CONNECTED — a QR is waiting on the panel card. NOTHING arrives or replies while it waits (entries below may be leftovers from the previous boot). Scan it with the BOT phone: WhatsApp → Linked devices → Link a device.' });
+        }
         /* v90.2 PHONE-PAIRING: a pending phone-pair request fires the
          * pairing code the moment the socket is ready — the QR stays on
          * the panel as a fallback either way */
@@ -10603,6 +10671,16 @@ async function connectBot(){
         pushLog('success','bot','Connected as '+botNumber);
         if (botLid) pushLog('info','bot','Bot LID: '+botLid);
         else pushLog('info','bot','Bot LID: unknown — will learn on first message');
+        global._qrScreamedThisBoot = false;   /* v93.4.6: re-arm the QR scream for the NEXT boot */
+        /* v93.4.6 PAIRING BACKUP — the root cause of the "not receiving
+         * messages" morning: the fresh pairing's gist backup was debounced
+         * 90s, the process crashed inside that window, the gist still held
+         * the DEAD session, and every boot after that showed a QR nobody
+         * was told to scan — the bot sat UNCONNECTED for 20+ minutes. A
+         * pairing is the rarest, most precious event: back it up 4s after
+         * the socket opens, so a crash can never orphan it again. */
+        try { sessionStore.schedulePush(AUTH_FOLDER, 4000);
+              pushLog('info','session','Fresh session backup ARMED — gist push in 4s (crash-proof pairing, v93.4.6)'); } catch(e){}
         pushLog('info','time',describeWindow()+' NSFW: '+describeNsfw()+' DM: '+describeDm());
 
         try { await sock.updateOnlinePrivacy('match_last_seen'); } catch(e){}
@@ -12047,6 +12125,7 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 <div class="sub">Mode: <b id="md">-</b> | Admin: <b id="ap">-</b> | Window: <b id="w">-</b> | NSFW: <b id="ns">-</b> | DM: <b id="dm">-</b> | AI: <b id="ai">-</b> | Main: <b id="mg">-</b> | <b id="bdm">Bot Detect: -</b></div>
 <div class="grid">
 <div class="card"><h2>Connection</h2>
+<div id="deafBanner" style="display:none;margin:10px 0;padding:10px 12px;border-radius:8px;background:#3d1418;border:1px solid #f85149;color:#ffb3b3;font-size:12px;line-height:1.55">🔴 <b>NOT CONNECTED — the bot receives NOTHING right now.</b> Scan the QR card above with the BOT phone (WhatsApp → Linked devices → Link a device). Entries below may be leftovers from a previous boot until the status turns green.</div>
 <div><span class="dot" id="dot"></span><span id="st">-</span></div>
 <div class="row"><span>Bot</span><span class="val" id="bn">-</span></div>
 <div class="row"><span>Bot LID</span><span class="val" id="bl">-</span></div>
@@ -12468,7 +12547,11 @@ Per-account logs with bot detection risk. Each platform logs its actions separat
 var $ = function(id){ return document.getElementById(id); };
 async function api(p,m,body){var o={method:m||'GET'};if(body){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(body);}var r=await fetch('/admin/'+p,o);return r.json();}
 function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){var m={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};return m[c];});}
-function setS(s){$('dot').className='dot s-'+s;$('st').textContent=s;}
+function setS(s){$('dot').className='dot s-'+s;$('st').textContent=s;
+/* v93.4.6 NOT-CONNECTED BANNER — a QR nobody scans is total deafness, and
+   the feed below still shows the previous boot's messages. Make the dead
+   state impossible to misread: red banner whenever the socket is not up. */
+var _b=$('deafBanner');if(_b)_b.style.display=(s==='connected')?'none':'block';}
 async function testAI(){var b=$('aiList');b.innerHTML='Testing the whole pool...';var r=await api('aitest');
   var html='';for(var k in r){var x=r[k];
     html+=x&&x.ok?'<div><span style="color:#3fb950">OK</span> '+esc(k)+': '+x.ms+'ms</div>'
@@ -14612,6 +14695,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
   scheduleDailyReport();
   scheduleHumanPresence();
   startSelfMonitor();   /* v66: health + error prediction */
+  startMemoryGuard();   /* v93.4.6: 60s RSS tick — park engines at 400MB, never tip 512MB */
   startSelfKeepAlive(); /* v92.5: self-ping via RENDER_EXTERNAL_URL — never sleeps, never misses a message */
   startAdminLogDigest(); /* v67: logs → admin chat, batched */
   startTaskScheduler();  /* v68.2: admin task orders, human-paced sends */

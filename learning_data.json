@@ -1036,6 +1036,26 @@
         "text": "!here Panel test announcement",
         "ts": 1798792841491,
         "sender": "263777627210@s.whatsapp.net"
+      },
+      {
+        "text": "hi there everyone",
+        "ts": 1798794049020,
+        "sender": "263777654321@s.whatsapp.net"
+      },
+      {
+        "text": "!help",
+        "ts": 1798794053525,
+        "sender": "263777627210@s.whatsapp.net"
+      },
+      {
+        "text": "join https://chat.whatsapp.com/V93TestInviteCode22x houses for rent in harare",
+        "ts": 1798794058529,
+        "sender": "263777654321@s.whatsapp.net"
+      },
+      {
+        "text": ".links",
+        "ts": 1798794060033,
+        "sender": "263777654321@s.whatsapp.net"
       }
     ],
     "wordCounts": {
@@ -1076,15 +1096,15 @@
       "zzz18": 3,
       "zzz19": 3,
       "infinity": 7,
-      "there": 9,
-      "everyone": 9,
-      "help": 9,
-      "join": 10,
-      "httpschatwhatsappcomv93testinvitecode22x": 10,
-      "houses": 11,
-      "rent": 10,
-      "harare": 11,
-      "links": 15,
+      "there": 10,
+      "everyone": 10,
+      "help": 10,
+      "join": 11,
+      "httpschatwhatsappcomv93testinvitecode22x": 11,
+      "houses": 12,
+      "rent": 11,
+      "harare": 12,
+      "links": 16,
       "mhoroi": 5,
       "chomi": 5,
       "maswera": 5,

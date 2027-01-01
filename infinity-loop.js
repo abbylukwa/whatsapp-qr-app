@@ -22,7 +22,7 @@ const { writeJSONAtomic } = require('./core/atomic');
 
 const STATE_FILE      = path.join(__dirname, 'data', 'infinity-loop.json');
 const GAP_MIN         = Math.max(1, parseInt(process.env.INFINITY_GAP_MINUTES || '10', 10));
-const FIRST_DROP_SEC  = Math.max(5, parseInt(process.env.INFINITY_FIRST_DROP_SEC || '90', 10));
+const FIRST_DROP_SEC  = Math.max(5, parseInt(process.env.INFINITY_FIRST_DROP_SEC || '180', 10));
 const PICS_PER_CYCLE  = Math.max(1, Math.min(12, parseInt(process.env.INFINITY_PICS || '12', 10)));
 const GIFS_PER_CYCLE  = Math.max(1, Math.min(5, parseInt(process.env.INFINITY_GIFS || '3', 10)));
 

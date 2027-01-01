@@ -3093,28 +3093,93 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
   const isVideo = kind === 'video' || (mimetype && mimetype.startsWith('video/'));
   const isImage = kind === 'image' || (mimetype && mimetype.startsWith('image/'));
 
-  /* v92.9.17: meter URL-delivered sends — Baileys downloads these bytes
-   * itself, invisible to downloadAndCheck. A cheap HEAD reveals the size
-   * so the Render meter stays honest (floor → near-exact). */
-  if (isVideo || isAudio){
-    try {
-      const h = await axios.head(mediaUrl, { timeout: 8000, validateStatus: s2 => s2 < 400,
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BreadBot/1.0)' } });
-      const cl = parseInt(h.headers['content-length'] || '0', 10);
-      if (cl > 0) bandwidthMeter.recordDown(cl);
-    } catch (_hErr) { /* opaque URL — meter stays a floor */ }
+  /* ═══ v93.4.5 REAL FILE DELIVERY — kills "waiting for this message" ═══
+   * The boss: "make sure it sends the real file, not 'waiting for this
+   * message'". The old path handed Baileys a url-object blob (remote URL
+   * reference) — WhatsApp clients CANNOT fetch external URLs, so recipients sat on "waiting
+   * for this message" forever while the panel said success. Now the
+   * bytes are fetched HERE through the SAME disciplined ladder every
+   * download uses (one-by-one slot, memory gate, disk guard, hotlink
+   * ladder, byte metering) and sent as REAL media — uploaded to
+   * WhatsApp's own CDN, plays everywhere, instant load. The 40MB cap is
+   * HARD; an oversized video is TRIMMED on disk with ffmpeg (stream-copy,
+   * no re-encode, RAM stays flat) so the member still gets a watchable
+   * file. If everything fails, the link goes out as plain text — never a
+   * fake media bubble. ═══ */
+  const SEND_CAP = MEDIA_MAX_BYTES;                     /* 40MB hard cap */
+  let buf = null, usedMime = mimetype || '';
+  try {
+    const dl = await downloadAndCheck(mediaUrl, SEND_CAP, isVideo ? 'video' : isAudio ? 'audio' : isImage ? 'image' : 'document');
+    buf = dl.buffer;
+    if (!usedMime && dl.mimetype) usedMime = dl.mimetype;
+    pushLog('info','media','real-file send: ' + (buf.length/1024/1024).toFixed(1) + 'MB buffered ← ' + hostOf(mediaUrl));
+  } catch (_dlErr){
+    const oversize = /maxContentLength|too big|413|size/i.test(String(_dlErr && _dlErr.message));
+    if (isVideo && oversize){
+      /* v93.4.5 40MB LIMIT + TRIMMING — the boss rule. Stream the source
+       * to DISK (RAM flat), ffmpeg stream-copies the first ≤38MB, done. */
+      try {
+        buf = await trimVideoOnDisk(mediaUrl, SEND_CAP);
+        usedMime = 'video/mp4';
+        pushLog('info','media','oversized video TRIMMED to ' + (buf.length/1024/1024).toFixed(1) + 'MB (ffmpeg stream-copy) ← ' + hostOf(mediaUrl));
+      } catch (_trimErr){
+        pushLog('warn','media','trim failed (' + String(_trimErr && _trimErr.message).slice(0,80) + ') — link fallback ← ' + hostOf(mediaUrl));
+      }
+    } else {
+      pushLog('warn','media','real-file download failed (' + String(_dlErr && _dlErr.message).slice(0,90) + ') — link fallback ← ' + hostOf(mediaUrl));
+    }
   }
-  let content;
-  if (isAudio)      content = { audio:  { url: mediaUrl }, mimetype: mimetype || 'audio/mpeg', caption };
-  else if (isVideo) content = { video:  { url: mediaUrl }, mimetype: mimetype || 'video/mp4',  caption };
-  else if (isImage) content = { image:  { url: mediaUrl }, mimetype: mimetype || 'image/jpeg', caption };
-  else              content = { document:{ url: mediaUrl }, mimetype: mimetype || 'application/octet-stream', caption, fileName: 'media' };
 
-  const sentU = sendBuffer(jid, content, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
-  Promise.resolve(sentU).then(() => {
-    try { botCleanupSoon(); } catch (e) {}    /* v93.0: sweep cache after media leaves */
-  }).catch(() => {});
-  return sentU;
+  if (buf && buf.length){
+    let contentB;
+    if (isAudio)      contentB = { audio: buf,   mimetype: usedMime || 'audio/mpeg',              caption };
+    else if (isVideo) contentB = { video: buf,   mimetype: usedMime || 'video/mp4',               caption };
+    else if (isImage) contentB = { image: buf,   mimetype: usedMime || 'image/jpeg',              caption };
+    else              contentB = { document: buf, mimetype: usedMime || 'application/octet-stream', caption, fileName: 'media' };
+    const sentB = sendBuffer(jid, contentB, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
+    Promise.resolve(sentB).then(() => {
+      try { botCleanupSoon(); } catch (e) {}    /* v93.0: sweep cache after media leaves */
+    }).catch(() => {});
+    return sentB;
+  }
+
+  /* v93.4.5 honest fallback — the LINK as text, caption kept. A fake
+   * media bubble ("waiting for this message") is NEVER acceptable. */
+  const _fbText = ((caption ? caption + '\n' : '') + mediaUrl).trim();
+  return sendBuffer(jid, { text: _fbText }, priority, lane, taskType, typing, { account });
+}
+
+/* v93.4.5: oversized-video trim — stream to DISK (RAM flat on the 512MB
+ * box), then ffmpeg stream-copies to just under the cap (no re-encode,
+ * seconds, -movflags +faststart keeps the mp4 playable when cut). */
+const TRIM_STREAM_CEIL = 120 * 1024 * 1024;   /* never take more than 120MB from a source */
+async function trimVideoOnDisk(url, capBytes){
+  const { execFile } = require('child_process');
+  const tmpIn  = path.join(MEDIA_DIR, 'trim-in-' + Date.now() + '.mp4');
+  const tmpOut = path.join(MEDIA_DIR, 'trim-out-' + Date.now() + '.mp4');
+  try {
+    const resp = await axios.get(url, { responseType: 'stream', timeout: 150000,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BreadBot/1.0)' } });
+    await new Promise((resolve, reject) => {
+      let total = 0;
+      const out = fs.createWriteStream(tmpIn);
+      resp.data.on('data', (c) => { total += c.length; if (total > TRIM_STREAM_CEIL){ try { resp.data.destroy(); } catch(_){} try { out.close(); } catch(_2){} reject(new Error('source exceeds ' + Math.round(TRIM_STREAM_CEIL/1024/1024) + 'MB — refused')); } });
+      resp.data.pipe(out);
+      out.on('finish', resolve);
+      out.on('error', reject);
+      resp.data.on('error', reject);
+    });
+    await new Promise((resolve, reject) => {
+      execFile('ffmpeg', ['-y','-i',tmpIn,'-c','copy','-fs', String(Math.floor(capBytes * 0.95)),'-movflags','+faststart',tmpOut],
+        { timeout: 120000, maxBuffer: 8 * 1024 * 1024 }, (err) => err ? reject(err) : resolve());
+    });
+    const outBuf = fs.readFileSync(tmpOut);
+    if (!outBuf.length) throw new Error('trim produced empty file');
+    return outBuf;
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch(_){}
+    try { fs.unlinkSync(tmpOut); } catch(_){}
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -4889,6 +4954,15 @@ function loadState(){
  * success path in scheduleGroupJoins). */
 function setMainGroup(jid){
   mainGroupJid = jid;
+  /* v93.4.5: LOADTEST stub JIDs must never poison the persisted main
+   * group — a test run used to overwrite main_group_jid.json with its
+   * fake JID, so every later boot STARTED from a fake group (self-healed
+   * only because the 2FA link check replaces it). Root cause removed. */
+  if (String(jid || '').startsWith('120000000000001')){
+    pushLog('info','main','LOADTEST stub JID — main group file NOT touched');
+    ensureMainGroupActive();
+    return;
+  }
   try { fs.writeFileSync(MAIN_GROUP_FILE, jid); } catch(e){}
   pushLog('success','main',`Main group set: ${jid}`);
   ensureMainGroupActive();
@@ -9284,7 +9358,25 @@ async function handleMessage(msg){
    * what." Every private chat dies HERE, before the flood gate, before
    * any read receipt, any AI byte, any command. The bot only lives in
    * the searcher group. Env DM_BLACKOUT=0 restores old DM service. ═══ */
-  if (DM_BLACKOUT && !chatJid.endsWith('@g.us')){
+  /* ═══ v93.4.5 LID-GROUP GUARD — the deaf-group blind spot ═══
+   * WhatsApp is migrating groups to LID addressing. Baileys rc14 decodes
+   * a group stanza sent as @lid as a plain 'chat' (DM) — remoteJid ends
+   * @lid and the blackout gate ate GROUP messages as DMs. Groups always
+   * carry a participant attr (1:1 DMs never do) — that is the tell. Such
+   * a message is NEVER a blackout DM: it passes, loudly logged so the
+   * panel shows exactly what happened instead of silent deafness. ═══ */
+  const _lidGroupShaped = !chatJid.endsWith('@g.us') && !!msg.key.participant;
+  if (_lidGroupShaped){
+    traceInbound(chatJid, msg.key.participant, 'lid-group-shaped', 'passed blackout (participant present — not a DM)');
+    if (Date.now() - (global._lidGroupNoteAt || 0) > 600000){
+      global._lidGroupNoteAt = Date.now();
+      pushLog('warn','access','LID-GROUP-shaped message arrived (@lid remoteJid + participant) — routed past DM blackout. If this repeats, WhatsApp moved this chat to LID addressing; whitelist needs its LID form.');
+      pushLiveMessage({ id:'lidgrp-'+Date.now(), ts:new Date().toISOString(), chatJid: ADMIN_JID, chatType:'system',
+        senderJid: botJid, senderName:'LID-GUARD', phone: ADMIN_PHONE, mediaType:'system', isAdmin:true,
+        text:'🛡 Message arrived from an @lid chat WITH a participant (group-shaped) — passed DM blackout instead of being eaten. Chat: ' + chatJid.replace(/\d+/g,'***') });
+    }
+  }
+  if (DM_BLACKOUT && !chatJid.endsWith('@g.us') && !_lidGroupShaped){
     if (Date.now() - (global._dmBlackoutNoteAt || 0) > 600000){
       global._dmBlackoutNoteAt = Date.now();
       pushLog('info', 'access', 'DM ignored (blackout — boss rule) → ' + chatJid.replace(/\d+/g, '***'));
@@ -9309,9 +9401,15 @@ async function handleMessage(msg){
         break;
       }
       const _dmText = (_m && (_m.conversation || _m.extendedTextMessage?.text)) || '';
+      /* v93.4.5: label precision — albums/contacts/locations used to all
+       * show as the generic '[media]' on the panel; the boss could not
+       * tell what the DM actually was. */
       const _dmMedia = _m?.imageMessage ? 'image' : _m?.videoMessage ? 'video'
         : _m?.documentMessage ? 'document' : (_m?.audioMessage || _m?.pttMessage) ? 'audio'
-        : _m?.stickerMessage ? 'sticker' : '';
+        : _m?.stickerMessage ? 'sticker' : _m?.albumMessage ? 'album'
+        : _m?.contactMessage || _m?.contactsArrayMessage ? 'contact'
+        : _m?.locationMessage ? 'location' : _m?.liveLocationMessage ? 'live-location'
+        : _m?.documentWithCaptionMessage ? 'document' : '';
       const _dmAdmin = isAdminSender(msg, _dmSender);
       /* v93.4.0 RADAR — the DM firehose feeds the search index even in
        * blackout: links, channels, wa.me and ad-shaped messages with the
@@ -9351,6 +9449,13 @@ async function handleMessage(msg){
          * chat (≤6h, ≤10/boot) is ANSWERED, not silently deleted. */
         if (!reviveStaleMessage(chatJid, _stMs)){
           traceInbound(chatJid, _stSender, 'drop:stale', Math.round((Date.now()-_stMs)/60000) + 'min old');
+          /* v93.4.5 DEAF DIAGNOSIS — the boss watched a quiet log and
+           * concluded "not receiving messages". Every stale drop now says
+           * its name on the Unified Logs (rate-limited 5min). */
+          if (Date.now() - (global._staleNoteAt || 0) > 300000){
+            global._staleNoteAt = Date.now();
+            pushLog('info','gates','⏳ dropped a STALE message in ' + (getGroupName(chatJid) || chatJid) + ' (' + Math.round((Date.now()-_stMs)/60000) + 'min old — sent while I was down). First stale per chat still gets revived; the rest are old news.');
+          }
           ackStaleMessage(msg);                  /* stop the redelivery loop */
           staleRedeliveryDrop(chatJid, _stMs);   /* logs once per chat per minute */
           return;
@@ -9383,6 +9488,12 @@ async function handleMessage(msg){
       }
     } else {
       traceInbound(chatJid, (msg.key && msg.key.participant) || chatJid, 'drop:focus-lock', 'chat not whitelisted');
+      /* v93.4.5: drop visibility — focus-lock drops were file-only traces;
+       * the boss never saw why a chat went silent. Rate-limited 5min. */
+      if (Date.now() - (global._focusNoteAt || 0) > 300000){
+        global._focusNoteAt = Date.now();
+        pushLog('info','gates','🔇 focus-lock: dropped a message from ' + (getGroupName(chatJid) || chatJid) + ' — not the whitelisted group (trace: /debug/inbound)');
+      }
       return;
     }
   }
@@ -9579,7 +9690,17 @@ async function handleMessage(msg){
                 || m?.imageMessage || m?.videoMessage
                 || m?.audioMessage || m?.documentMessage
                 || m?.contactMessage || m?.locationMessage);
-  if (!hasText){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:no-content', 'no text/media payload'); return; }
+  if (!hasText){
+    traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:no-content', 'no text/media payload');
+    /* v93.4.5: drop visibility — name the exact message type so a silent
+     * gate never hides a family of messages again (rate-limited 10min). */
+    if (Date.now() - (global._noContentNoteAt || 0) > 600000){
+      global._noContentNoteAt = Date.now();
+      const _ncType = rawMsg ? Object.keys(rawMsg).filter(k => /Message$/.test(k)).join(',') || 'unknown' : 'empty';
+      pushLog('info','gates','📭 dropped a content-less message (type: ' + _ncType + ') in ' + (getGroupName(chatJid) || chatJid) + ' — nothing to read, nothing to answer');
+    }
+    return;
+  }
 
   /* v69 FIX: on the GROUPS account, fromMe = typed on the BOT's own
    * phone (Linked Devices or the handset itself) — only the boss has

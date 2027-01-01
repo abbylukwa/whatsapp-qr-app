@@ -1,3 +1,53 @@
+## v93.4.5 — "REAL FILES, VISIBLE DROPS, WOKEN SCRAPER — THE DEAF-LOOKING BOT GETS EYES"
+### WHY: the boss watched the panel say "DM blackout" on everything and read it
+### as "it's not receiving messages". Diagnosis from the v93.4.x boot logs: the
+### [media] blackout entries were genuine DMs (correct boss-rule behavior) — but
+### three REAL problems hid behind the quiet log: (1) remote media was handed to
+### Baileys as a URL reference, which WhatsApp clients cannot fetch — recipients
+### saw "waiting for this message" forever; (2) drops (stale / focus-lock /
+### content-less) only wrote file traces, never the Unified Logs the boss reads;
+### (3) the site-health sweep died on the scraper's Render cold-start 502 with
+### no wake, no per-site verdicts. Plus WhatsApp is migrating groups to LID
+### addressing — a group stanza sent @lid would be decoded as a DM and EATEN by
+### the blackout gate. All fixed + proven.
+
+1. REAL FILE SEND (sendMediaUrl rebuilt): the remote-URL path now DOWNLOADS the
+   bytes first (same disciplined ladder as every download: one-by-one slot,
+   memory gate, disk guard, hotlink ladder, byte metering) and sends REAL media
+   — uploaded to WhatsApp's own CDN, plays everywhere, loads instantly. A failed
+   download sends the LINK AS TEXT (caption kept) — a fake media bubble is never
+   acceptable again. Local media-cache path unchanged (fast).
+2. 40MB CAP + TRIMMING: the cap is hard at MEDIA_MAX_BYTES (40MB boss rule).
+   An oversized VIDEO streams to DISK (RAM flat on the 512MB box, 120MB source
+   ceiling) and ffmpeg stream-copies the first ~38MB (-c copy -fs, -movflags
+   +faststart — no re-encode, seconds). Temp files always unlinked (finally).
+3. LID-GROUP GUARD: @lid remoteJid + participant = group-shaped (groups always
+   carry participant; 1:1 DMs never do). Such messages PASS the DM blackout,
+   loudly logged (Unified Logs + LID-GUARD panel system line + /debug/inbound
+   trace). DM panel labels now precise: album/contact/location instead of the
+   generic [media].
+4. DROP VISIBILITY: stale drops, focus-lock drops and content-less drops now
+   speak on the Unified Logs (rate-limited 5/10 min) with the chat name and the
+   exact message type — the boss sees WHY a chat stayed silent.
+5. SITE-HEALTH WAKE + PER-SITE VERDICTS: on a scraper probe failure the sweep
+   GETs /health (that IS the wake call), waits 6s, retries once — Render
+   cold-start 502s no longer sink the whole registry into the 40-site local
+   sample. Every kind reports "videos: X/Y alive" and dead sites BY NAME with
+   the reason (cap 12); the local fallback logs item by item too.
+6. LOADTEST STUB JID POISON REMOVED: a test run used to persist its fake
+   120000000000001@g.us into main_group_jid.json, so later boots STARTED from a
+   fake main group (self-healed only by the 2FA link check). setMainGroup now
+   refuses to persist stub JIDs. main_group_jid.json ships the REAL group.
+7. STATE CLEANUP: access-state.json purged of LOADTEST activations and the
+   false NSFW designation (designated=null); package.json version finally
+   bumped (the banner had said v93.2.4 since the original upload).
+8. TESTS: new test-v9345.js — 42 checks incl. LIVE free-API smoke (open-meteo,
+   itunes, HN, dog.ceo answer for real; coingecko throttled from shared IPs,
+   the command answers honestly); test-gates 57/57; test-v93 21/21;
+   test-ai-memory 17/17. LOADTEST pipeline battery: !ping/.weather/.crypto/.
+   news/.dog/.song/.search/.links/!here/!join on/DM blackout/member silence —
+   11 handled, 16 sends, 0 failed, every message named on the logs.
+
 ## v93.4.0 — "RADAR: THE FIREHOSE BECOMES THE GROUP'S SEARCH ENGINE"
 ### WHY: the boss: "in my group i also want the group members to benefit more
 ### like search group links or search anything … the bot is supposed to have

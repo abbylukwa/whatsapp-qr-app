@@ -206,20 +206,45 @@ async function probeAll(opts = {}){
       for (const k of Object.keys(byKind)){
         const urls = byKind[k];
         if (!urls.length) continue;
-        try {
-          const r = await axios.post(scraperBase + '/probe-urls',
+        /* v93.4.5 SCRAPER WAKE — Render free tier spins the scraper down;
+         * the probe then saw 502 and the whole sweep fell to the 40-site
+         * local sample. A cold scraper wakes on the first request, so:
+         * on failure, GET /health once (that IS the wake call), wait, and
+         * retry the probe before falling back. */
+        async function scraperProbeOnce(){
+          return axios.post(scraperBase + '/probe-urls',
             { urls, query: probeQueryFor(k), timeout: opts.timeout || 14000 },
             { timeout: 300000, maxContentLength: 8 * 1024 * 1024 });
-          if (r.data && r.data.ok && r.data.results){
-            scraperServed++;
-            for (const [url, res] of Object.entries(r.data.results)){
-              if (!registry.some(s => s.url === url)) continue;    /* only known sites */
-              if (res && res.ok){ markOk(url, res.ms || 0); alive++; }
-              else { markFail(url, res ? res.why : 'no-verdict'); dead++; }
+        }
+        let r = null;
+        try {
+          r = await scraperProbeOnce();
+        } catch (e1) {
+          log('warn', 'sitehealth', 'scraper probe (' + k + ') failed (' + (e1.response ? 'HTTP ' + e1.response.status : e1.code || e1.message.slice(0, 40)) + ') — waking scraper + one retry');
+          try {
+            await axios.get(scraperBase + '/health', { timeout: 8000, validateStatus: () => true });
+            await new Promise(res => setTimeout(res, 6000));
+            r = await scraperProbeOnce();
+          } catch (e2) {
+            log('warn', 'sitehealth', 'scraper probe (' + k + ') still down after wake (' + (e2.response ? 'HTTP ' + e2.response.status : e2.code || e2.message.slice(0, 40)) + ') — kind falls back to local');
+          }
+        }
+        if (r && r.data && r.data.ok && r.data.results){
+          scraperServed++;
+          /* v93.4.5 PER-SITE VERDICTS — the boss: "probe locally with a log
+           * for each item". Alive count per kind + every DEAD site by name
+           * and reason (cap 12 — the summary endpoint has the rest). */
+          let okK = 0; const deadK = [];
+          for (const [url, res] of Object.entries(r.data.results)){
+            if (!registry.some(s => s.url === url)) continue;    /* only known sites */
+            if (res && res.ok){ markOk(url, res.ms || 0); alive++; okK++; }
+            else {
+              markFail(url, res ? res.why : 'no-verdict'); dead++;
+              const nm = siteNameByUrl(url) || url;
+              if (deadK.length < 12) deadK.push(nm + ' (' + (res && res.why || 'fail') + ')');
             }
           }
-        } catch (e) {
-          log('warn', 'sitehealth', 'scraper probe (' + k + ') unavailable (' + e.message.slice(0, 60) + ')');
+          log('info', 'sitehealth', k + ': ' + okK + '/' + urls.length + ' alive' + (deadK.length ? ' — dead: ' + deadK.join(' · ') : ''));
         }
       }
       if (scraperServed > 0){
@@ -243,8 +268,15 @@ async function probeAll(opts = {}){
           if (Date.now() - (h.lastCheck || 0) < PROBE_INTERVAL_MS && h.ok !== false) { alive++; continue; }
         }
         const r = await probeSite(s.url, opts.timeout || 14000, probeQueryFor(s.kind));
-        if (r.ok){ markOk(s.url, r.ms); alive++; }
-        else { markFail(s.url, r.why); dead++; }
+        if (r.ok){
+          markOk(s.url, r.ms); alive++;
+          /* v93.4.5 PER-SITE LOGS — local fallback also reports item by item */
+          log('info', 'sitehealth', 'local probe OK: ' + (s.name || s.url) + ' (' + r.ms + 'ms)');
+        }
+        else {
+          markFail(s.url, r.why); dead++;
+          log('info', 'sitehealth', 'local probe DEAD: ' + (s.name || s.url) + ' — ' + r.why);
+        }
         await new Promise(res => setTimeout(res, 250));   /* gentle pacing */
       }
     }

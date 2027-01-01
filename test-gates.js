@@ -87,7 +87,9 @@ check('setDesignated rejects a DM jid (groups only)', accessCtl.setDesignated(AD
 
 console.log('\n── 5. STATIC PROOF — the gates sit above EVERY code path ──');
 const srv = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
-check('intake gate: handleMessage drops non-whitelisted chats BEFORE processing (with a trace verdict, v92.9.37)', /if \(!focusLock\.isAllowedJid\(chatJid\)\)\{[\s\S]{0,2400}?drop:focus-lock[\s\S]{0,400}?return;/m.test(srv));
+/* v93.4.5: window 400→700 — the drop branch gained the honest visibility
+ * log (pushLog before return); the gate itself is unchanged. */
+check('intake gate: handleMessage drops non-whitelisted chats BEFORE processing (with a trace verdict, v92.9.37)', /if \(!focusLock\.isAllowedJid\(chatJid\)\)\{[\s\S]{0,2400}?drop:focus-lock[\s\S]{0,700}?return;/m.test(srv));
 const sendBufSlice = srv.slice(srv.indexOf('function sendBuffer'), srv.indexOf('function sendBuffer') + 4000);
 check('send gate: sendBuffer refuses ANY jid that is not admin/focus group', /send REFUSED \(not admin\/focus group\)/.test(sendBufSlice));
 check('send gate runs BEFORE the group-activation check (belt + braces)', sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') > -1 && sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') < sendBufSlice.indexOf('accessCtl.isGroupActive(jid)'));

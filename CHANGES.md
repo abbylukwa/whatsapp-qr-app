@@ -1,3 +1,37 @@
+## v96.3.0 — "SILENT JOINS, ONE BOOT CARD, IDENTITY RED FLAGS"
+### WHY: the boss pasted the proof — the SAME "Bot is ONLINE — we share 1
+### group(s)" card 4x in a row plus tutorial plus banner, and an invite link
+### for a car dealership group went out after a join. Orders: "stop inviting
+### the people they were already invited on the first deploy … the boot
+### doesn't hallucinate … more than 2 same group ids or admin ids is a red
+### flag … it's supposed to auto join silently unless someone requests
+### links/messages/searches."
+
+1. SILENT JOINS: the join path no longer drops media, posts invite cards,
+   cross-promotes, or broadcasts the new group's card — and it no longer
+   AUTO-ACTIVATES the group. A joined group is registered + whitelisted
+   (KNOWN for the 1/5 gate, activatable later) and otherwise a silent
+   member. Member-add events trigger nothing. Invite/link sharing now
+   happens ONLY on request: the boss's !promote, or a member's .links.
+   The invite-numbers drip was already once-only-persisted (sentTo file) —
+   unchanged, people invited on the first deploy are never re-invited.
+2. ONE BOOT CARD PER GAP: data/boot-notify.json stamps each card kind
+   (online banner / tutorial / boot summary). Inside BOOT_NOTIFY_GAP_H
+   (default 6h) a reconnect or Render redeploy sends NOTHING to the boss.
+   The boot summary also goes to ONE admin chat now (adminPrimaryDm —
+   the LID the boss writes from), not the phone chat AND the LID chat
+   (that double-send was half the pasted mess).
+3. IDENTITY AUDIT (0/5, every connect): >2 admin identifiers, duplicate
+   admin LIDs, two LIDs resolving to one phone, the same group name
+   under two JIDs, or a main group in no registry → 🚩 RED FLAG in the
+   logs + panel system line. The boot summary rows are deduped by JID
+   AND name before the boss ever sees the list — a hallucinated
+   duplicate never reaches him.
+4. ONLINE banner honesty: group count now reads the registry the send
+   gates trust (the old joinedGroups.size printed "1" on fresh deploys
+   while 30 groups were known). Banner text notes joins are silent and
+   lists the broadcast commands.
+
 ## v96.2.0 — "CAPTION BROADCASTS, 5-FOLD VERIFY, TRUE 15-30s JOINS, 4h SITE ROTATION"
 ### WHY: the boss's orders after watching the v96 logs — "make the broadcast easy
 ### like i caption media and it sends everywhere per specific time and it sends

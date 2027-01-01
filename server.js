@@ -1788,8 +1788,18 @@ function armAdminTutorial(){
     return;
   }
   /* +45s: after the +20s deploy selftest arms, so the two admin cards
-   * never collide in the fast lane */
-  setTimeout(() => { sendAdminTutorial('boot').catch(e => pushLog('warn', 'tutorial', 'boot: ' + e.message)); }, 45000).unref?.();
+   * never collide in the fast lane.
+   * v96.3: once per BOOT-NOTIFY gap — the tutorial re-sent on every
+   * redeploy (the boss's paste shows the stack 4x). !tutorial always
+   * works regardless of the gap. */
+  setTimeout(() => {
+    if (!bootNotifyDue('tutorial')){
+      pushLog('info', 'tutorial', 'boot tutorial suppressed — already sent ' + bootNotifySuppressedMin('tutorial') + 'min ago (!tutorial forces it)');
+      return;
+    }
+    sendAdminTutorial('boot').then(() => { try { bootNotifyMark('tutorial'); } catch (e) {} })
+      .catch(e => pushLog('warn', 'tutorial', 'boot: ' + e.message));
+  }, 45000).unref?.();
 }
 /* v87: NSFW video search pool for the designated group's auto-drop —
  * generic terms by default, extend via NSFW_QUERIES env (comma-separated). */
@@ -5858,14 +5868,11 @@ function reactToVisual(msg){
 
 async function handleParticipants(update){
   const { id, participants, action } = update;
-  /* v93.3.0: any tracked group — media-on-join fires everywhere; welcome
-   * stays main-group-only below. */
+  /* v93.3.0: any tracked group; welcome stays main-group-only below. */
   if (!id || !id.endsWith('@g.us') || !joinedGroups.has(id)) return;
-  /* v93.2.4 MEDIA-ON-JOIN — every join batch = one more media drop (see above) */
-  if (action === 'add'){
-    mediaOnJoin(id, participants.length);
-    advertiseGroupLink(id, 'members').catch(function(){});
-  }
+  /* v96.3 SILENT — member-join no longer triggers a media drop or an
+   * invite card (the boss: "auto join silently unless someone requests
+   * links"). Nothing fires on member-adds anywhere. */
   /* v67 CALM ENGAGEMENT:
    *  - welcome only in the MAIN group, WELCOME_PER_DAY (3) per day max,
    *    WELCOME_COOLDOWN_MS (7 days) per user, OFF by default.
@@ -6646,48 +6653,23 @@ function scheduleGroupJoins(){
         try { const meta = await sock.groupMetadata(res); subject = meta.subject || null; size = (meta.participants || []).length; } catch(e){}
         joinedGroups.set(res, { name: subject, joinedAt: Date.now(), discovered:false, via: item.code });
         lastGreetingAt.set(res, Date.now());
-        /* v93.3.0 THE JOINED GROUP IS FULLY HANDLED — whitelist + activation + registry */
+        /* v96.3 SILENT JOIN — the boss: "it's not supposed to share links
+         * like the link it sent … it's supposed to auto join silently
+         * unless someone requests links." The join registers + whitelists
+         * the group (so it is KNOWN and can be activated later) but does
+         * NOT activate it and sends NOTHING: no media drop, no invite
+         * card, no cross-promotion, no new-group broadcast. The group
+         * stays a silent member until the boss activates it himself
+         * (!grouplist → number) or a member asks for something inside it.
+         * !promote remains the ONLY way to blast invite cards, on the
+         * boss's explicit command. */
         try {
           accessCtl.registerInviteJid(item.code, res);
           accessCtl.addGroup('https://chat.whatsapp.com/' + item.code);
-          if (!accessCtl.isGroupActive(res)){
-            accessCtl.activateGroup(res, { by:'auto-join', name: subject || 'joined group' });
-            pushLog('success','join','auto-activated ' + (subject || res) + ' — replies + media live there');
-          }
-        } catch(e){ pushLog('warn','join','whitelist/activation for ' + res + ': ' + e.message); }
+        } catch(e){ pushLog('warn','join','whitelist for ' + res + ': ' + e.message); }
         saveGroups(); saveGroupRegistry(); dailyStats.joined++; policyRecordJoin();
         joinRunStats.joined++;
-        pushLog('success','join',`JOINED ${res} — ${subject || 'unnamed'} (${size} members) — ${joinQueue.length} link(s) left`);
-        /* media drop + invite card in the fresh group */
-        mediaOnJoin(res, size || 1, true);
-        advertiseGroupLink(res, 'self').catch(function(){});
-        /* v94: THE BOSS — "after every join bot sends an invite to each
-         * group": the fresh group gets the invite card of every OTHER
-         * group the bot is in (name + blank line + link = icon preview). */
-        const _promoTarget = res;
-        const _promoT = setTimeout(function(){
-          promoteAllGroups(_promoTarget).catch(function(e){ pushLog('warn','promote','after-join invites failed: ' + e.message); });
-        }, 45 * 1000 + Math.floor(Math.random() * 45000)); if (_promoT.unref) _promoT.unref();
-        /* v95: AND the NEW group's own card rides into EVERY other active
-         * group (the boss: "after every join bot sends an invite to each
-         * group"). name + blank line + link → WhatsApp icon preview.
-         * Ban-safe: 25 groups max per join, 4-8s between sends. */
-        const _revT = setTimeout(async function(){
-          try {
-            let _code = null;
-            try { _code = await sock.groupInviteCode(res); } catch(_e){}
-            if (!_code) _code = item.code;
-            const _card = (subject || 'New group') + '\n\nhttps://chat.whatsapp.com/' + _code;
-            const _tgts = [...joinedGroups.keys()].filter(function(j){ return j.endsWith('@g.us') && j !== res
-              && accessCtl.isGroupActive(j) && !accessCtl.isBlockedChat(j, getGroupName(j)); });
-            let _sent = 0;
-            for (const _t of _tgts.slice(0, 25)){
-              try { await sendBuffer(_t, { text: _card }, 3, 'slow', 'group', false); _sent++; } catch(_e){}
-              await sleepMs(4000 + Math.floor(Math.random() * 4000));
-            }
-            pushLog('success', 'invite', 'New-group invite broadcast — ' + _sent + ' group(s) got "' + (subject || 'new group') + '"');
-          } catch(e){ pushLog('warn', 'invite', 'new-group broadcast failed: ' + e.message); }
-        }, 20 * 1000 + Math.floor(Math.random() * 20000)); if (_revT.unref) _revT.unref();
+        pushLog('success','join',`JOINED ${res} — ${subject || 'unnamed'} (${size} members) — SILENT (no invites, no activation) — ${joinQueue.length} link(s) left`);
       }
     } catch(e){
       dailyStats.failed++; joinRunStats.failed++;
@@ -9751,6 +9733,65 @@ function adminDmTargets(){
   }
   return [...new Set(t)];
 }
+/* ═══ v96.3 BOOT DISCIPLINE — the boss pasted the proof: the SAME
+ * "Bot is ONLINE — we share 1 group(s)" card four times in a row, plus
+ * tutorial plus boot banner, because EVERY reconnect/deploy re-sends
+ * every admin card to EVERY admin chat (phone-JID chat AND the LID
+ * chat = built-in duplicates). Three fixes:
+ *   · ONE admin chat — adminPrimaryDm() prefers the LID the boss
+ *     actually writes from, falls back to the phone chat. Boot cards
+ *     go there and ONLY there.
+ *   · ONCE per gap — boot-notify.json stamps each card kind; a card
+ *     re-sends only after BOOT_NOTIFY_GAP_H (default 6h). Redeploys
+ *     and socket reconnects inside the gap are SILENT.
+ *   · IDENTITY AUDIT (0/5) — at connect, duplicate admin IDs / two
+ *     LIDs on one phone / same group name under two JIDs / a main
+ *     group in no registry are 🚩 RED FLAGS in the logs. A
+ *     hallucinated identity never gets a card. ═══ */
+const BOOT_NOTIFY_FILE = path.join(__dirname, 'data', 'boot-notify.json');
+const BOOT_NOTIFY_GAP_MS = Math.max(30 * 60 * 1000, parseFloat(process.env.BOOT_NOTIFY_GAP_H || '6') * 3600000);
+let bootNotify = {};
+try { bootNotify = JSON.parse(fs.readFileSync(BOOT_NOTIFY_FILE, 'utf8')); } catch (e) {}
+function bootNotifyDue(kind){ return Date.now() - (bootNotify[kind] || 0) > BOOT_NOTIFY_GAP_MS; }
+function bootNotifySuppressedMin(kind){ return Math.round((Date.now() - (bootNotify[kind] || 0)) / 60000); }
+function bootNotifyMark(kind){
+  bootNotify[kind] = Date.now();
+  try { fs.mkdirSync(path.dirname(BOOT_NOTIFY_FILE), { recursive: true }); fs.writeFileSync(BOOT_NOTIFY_FILE, JSON.stringify(bootNotify)); } catch (e) {}
+}
+function adminPrimaryDm(){
+  const lids = [...adminLids].filter(Boolean).map(a => (String(a).includes('@') ? String(a) : a + '@lid'));
+  if (lids.length) return lids[0];            /* the boss writes from his LID chat */
+  return (ADMIN_PHONE ? ADMIN_PHONE + '@s.whatsapp.net' : ADMIN_JID);
+}
+function identityAudit(){
+  const flags = [];
+  try {
+    const pn = [...adminLids].filter(Boolean).length + (ADMIN_PHONE ? 1 : 0);
+    if (pn > 2) flags.push(pn + ' admin identifiers (' + [ADMIN_PHONE, ...adminLids].filter(Boolean).join(', ') + ') — max 2 expected (1 phone + 1 LID)');
+    if (new Set([...adminLids]).size !== [...adminLids].length) flags.push('duplicate admin LID entries');
+    const byPn = new Map();
+    for (const [lid, p] of lid2pn){
+      if (byPn.has(p)) flags.push('two LIDs (' + byPn.get(p) + ', ' + lid + ') resolve to +' + p);
+      else byPn.set(p, lid);
+    }
+    const byName = new Map();
+    for (const [jid, g] of groupRegistry){
+      const n = String((g && g.subject) || '').toLowerCase().trim();
+      if (!n) continue;
+      if (byName.has(n) && byName.get(n) !== jid) flags.push('same group name "' + g.subject + '" under ' + byName.get(n) + ' AND ' + jid);
+      else byName.set(n, jid);
+    }
+    if (mainGroupJid && !groupRegistry.has(mainGroupJid) && !joinedGroups.has(mainGroupJid))
+      flags.push('main group ' + mainGroupJid + ' is in NEITHER registry');
+  } catch (e) { flags.push('audit error: ' + e.message); }
+  if (flags.length){
+    pushLog('warn', 'verify', '🚩 IDENTITY AUDIT — ' + flags.length + ' RED FLAG' + (flags.length > 1 ? 'S' : '') + ': ' + flags.join(' · ').slice(0, 400));
+    try { pushLiveMessage({ id: 'audit-' + Date.now(), ts: new Date().toISOString(), chatJid: ADMIN_JID, chatType: 'system', senderJid: botJid, senderName: 'IDENTITY AUDIT', phone: ADMIN_PHONE, mediaType: 'system', isAdmin: true, text: '🚩 RED FLAG' + (flags.length > 1 ? 'S' : '') + ' at boot: ' + flags.join(' · ').slice(0, 300) }); } catch (e) {}
+  } else {
+    pushLog('info', 'verify', '0/5 IDENTITY AUDIT clean — 1 admin phone + ' + [...adminLids].length + ' LID(s), ' + groupRegistry.size + ' known groups, no duplicates');
+  }
+  return flags;
+}
 /* ── boot summary: "the list of groups which the admin is in" ───────── */
 let bootSummaryTimer = null;
 function scheduleBootAdminSummary(){
@@ -9759,6 +9800,13 @@ function scheduleBootAdminSummary(){
     bootSummaryTimer = null;
     try {
       if (connectionStatus !== 'connected' || !sock || botPaused) return;
+      /* v96.3: ONE card per gap — a redeploy/reconnect inside the gap
+       * stays silent (the boss's paste showed this card 4x). */
+      if (!bootNotifyDue('summary')){
+        pushLog('info', 'admin', 'boot summary suppressed — already sent ' + bootNotifySuppressedMin('summary') + 'min ago (gap ' + Math.round(BOOT_NOTIFY_GAP_MS / 3600000) + 'h)');
+        return;
+      }
+      const auditFlags = identityAudit();
       const adminCores = new Set([ADMIN_PHONE]);
       for (const a of adminLids) adminCores.add(String(a).replace(/\D/g, ''));
       const rows = [];
@@ -9773,6 +9821,18 @@ function scheduleBootAdminSummary(){
         await new Promise(function(r){ setTimeout(r, 600); });   /* gentle on the socket */
       }
       if (!rows.length) return;
+      /* v96.3: dedupe the rows — same JID or same NAME twice in the list
+       * is a red flag; drop dupes before the boss ever sees them. */
+      const seenJid = new Set(), seenName = new Set();
+      const deduped = rows.filter(function(r){
+        const nk = String(r.name || '').toLowerCase().trim();
+        if (seenJid.has(r.jid) || seenName.has(nk)) return false;
+        seenJid.add(r.jid); seenName.add(nk);
+        return true;
+      });
+      if (deduped.length < rows.length)
+        pushLog('warn', 'verify', '🚩 boot summary had ' + (rows.length - deduped.length) + ' duplicate group row(s) — deduped before sending');
+      rows.length = 0; rows.push(...deduped);
       /* v92.9.14: numbered NAME + JID rows; the pick list is ARMED so the
        * boss can activate any of them SILENTLY by replying "3" / "3 nsfw"
        * / "3 off" straight to this summary — nothing goes to the group. */
@@ -9783,13 +9843,17 @@ function scheduleBootAdminSummary(){
         '\n\n✅ = activated · ⭕ = silent. Reply with the NUMBER to activate it SILENTLY (nothing is sent to the group):' +
         '\n"3" · "3 nsfw" (designate NSFW) · "3 off" (deactivate).';
       let sent = 0;
-      for (const jid of adminDmTargets()){
-        const g = dmGuardTriple(jid);
-        if (!g.ok) continue;
-        pendingGroupPick.set(jid, { rows: rows.slice(0, 60), ts: Date.now() });
-        try { await sendBuffer(jid, { text: msg }, 3, 'slow', 'admin', false); sent++; } catch(e){}
+      /* v96.3: ONE admin chat (the LID the boss writes from) — the old
+       * loop sent the SAME card to the phone chat AND the LID chat. */
+      const primary = adminPrimaryDm();
+      const g = dmGuardTriple(primary);
+      if (g.ok){
+        pendingGroupPick.set(primary, { rows: rows.slice(0, 60), ts: Date.now() });
+        try { await sendBuffer(primary, { text: msg }, 3, 'slow', 'admin', false); sent++; } catch(e){}
       }
-      pushLog('success', 'admin', 'Boot summary sent to ' + sent + ' admin chat(s) — ' + rows.length + ' shared groups listed');
+      bootNotifyMark('summary');
+      pushLog('success', 'admin', 'Boot summary sent to ' + sent + ' admin chat (' + primary + ') — ' + rows.length + ' shared groups listed'
+        + (auditFlags.length ? ' · ⚠ ' + auditFlags.length + ' identity red flag(s) above' : ''));
     } catch (e) { pushLog('warn', 'admin', 'Boot summary failed: ' + e.message); }
   }, 3 * 60 * 1000);                    /* the boss: "after a couple of minutes" */
   if (bootSummaryTimer.unref) bootSummaryTimer.unref();
@@ -11706,7 +11770,14 @@ async function connectBot(){
           mediaType: 'system', isAdmin: true
         });
         pushLog('success','admin','Live-log: ONLINE announcement');
-
+        /* v96.3: identity audit at EVERY connect — duplicate admin/group
+         * IDs are 🚩 red flags before any card leaves. */
+        identityAudit();
+        /* v96.3: the ONLINE banner re-sent on every reconnect/deploy (the
+         * boss's paste shows the whole stack 4x). One per gap now. */
+        if (!bootNotifyDue('online')){
+          pushLog('info','admin','ONLINE banner suppressed — already sent ' + bootNotifySuppressedMin('online') + 'min ago (gap ' + Math.round(BOOT_NOTIFY_GAP_MS / 3600000) + 'h)');
+        } else {
         /* v92.8: the boss asked for a deploy-time "notify admin things
          * available" DM — the ONLINE message now carries a live capability
          * block (video site count comes straight from the scraper). */
@@ -11718,6 +11789,10 @@ async function connectBot(){
            * original upload — it made every running version LOOK like
            * v92.9.12 and hid what Render was actually serving. */
           const focusJidNow = (focusLock._state().focusJids || [])[0] || null;
+          /* v96.3: honest group count — the registry is what the send
+           * gates trust (1/5 KNOWN); the old joinedGroups.size printed
+           * "1" on every fresh deploy while 30 groups were known. */
+          const knownGroups = groupRegistry.size || joinedGroups.size;
           const sent = await sock.sendMessage(ADMIN_JID, { text:
             'BreadBot v' + require('./package.json').version + ' ONLINE\n' +
             'Mode: MANAGER (school buddy removed)\n' +
@@ -11726,22 +11801,26 @@ async function connectBot(){
             'Bot LID: ' + (botLid || 'unknown (will learn on first message)') + '\n' +
             'Admin: ' + ADMIN_PHONE + '\n' +
             'Focus group: ' + (focusJidNow || 'resolving from pinned invite link...') + '\n' +
-            'Groups: ' + joinedGroups.size + ' (only the verified one gets service)\n' +
+            'Groups known: ' + (knownGroups || 'loading…') + ' (joined ' + joinedGroups.size + ')\n' +
             'Account age: ' + getAccountAgeDays() + 'd\n' +
             'Recipient limit: ' + dailyRecipientLimit(getAccountAgeDays()) + '\n\n' +
-            'Lock: ADMIN + ONE group ONLY — 2FA verified (group: link↔JID · admin: number↔phone-JID).\n' +
+            'Lock: ADMIN + ONE group ONLY — 2FA verified (group: link↔JID · admin: number↔phone-JID) · 5/5 send verify + boot identity audit.\n' +
             'DM AI: RETIRED — zero proactive DMs (ban-safe).\n\n' +
             '📦 USEFUL NOW:\n' +
             '· Media: pic <name> · gif <name> · nsfwvideo <name> · .play <song>\n' +
             '· NSFW 24/7: nsfw.see / nsfw.gif / nsfw.play <name> · next = more\n' +
             '· Site pick: add site:<name|#> to any ask (e.g. site:afghan) · !vidsites · !picsites · !gifsites\n' +
+            '· Broadcast: !broadcast <text|pic|album|gif|video> · !bc <caption> on any media · !bcat 18:30 <caption>\n' +
             '· Persian: !help persian · Persian songs: .play <خواننده>\n' +
-            '· Groups stay silent until you activate one (say .play inside it)\n' +
+            '· Groups stay silent until you activate one (!grouplist → number, or say .play inside it)\n' +
+            '· Joins are SILENT: no invites, no cards — !promote only on your command\n' +
             '· Deploy self-test: REMOVED (v95 boss order — no deploy tests, no deploy messages)\n' +
             '· Video sites: ' + vsCount + (vsDefault ? ' (default: ' + vsDefault + ')' : '') + ' · full menu: !fullhelp'
           });
           if (sent?.key?.id) markBotSent(sent.key.id);
+          bootNotifyMark('online');
         } catch(e){ pushLog('warn','admin','DM: '+e.message); }
+        }
       }
       if (connection === 'close'){
         isConnecting = false;

@@ -37,7 +37,7 @@ function buildTutorial(stats) {
     '• !broadcast status · pause · resume · cancel — control the queue',
     '• !where — the posting map: my members, DMs, which groups I post in / stay silent in / never touch',
     '• !queries — every auto-post query pool listed, so you verify the prompts',
-    '• !join on — join the queued groups, 15-30s per link until ALL done (dead links dropped)',
+    '• !join on — join the queued groups, 15-30s per link until ALL done (SILENT: no invites, no cards, no activation — !grouplist to activate, !promote to share links)',
     '• !all <text> or !bcdm <text> — same pacing to whitelisted DMs',
     '• !infinity on|off|status — THE ENDLESS AUTOSEND: pics album → gifs → video → … forever, into your group only',
     '• !tutorial — resend this card + rerun the function test',

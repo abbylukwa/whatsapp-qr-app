@@ -13340,24 +13340,31 @@ function saveInviteBlastState(){
 }
 app.post('/admin/invite-numbers', async function(req, res){
   const force = !!(req.body && req.body.force);
-  if (!force && Date.now() - inviteBlastState.lastAt < 24 * 60 * 60 * 1000){
-    return res.json({ ok:true, alreadySent:true, sentTo: inviteBlastState.sentTo, at: inviteBlastState.lastAt });
+  const retryFailed = !!(req.body && req.body.retryFailed);
+  const already = new Set(inviteBlastState.sentTo || []);
+  const targets = retryFailed
+    ? INVITE_BLAST_NUMBERS.filter(n => !already.has(n))
+    : (force ? INVITE_BLAST_NUMBERS : INVITE_BLAST_NUMBERS.filter(n => !already.has(n)));
+  if (!targets.length){
+    return res.json({ ok:true, alreadySent:true, sentTo: inviteBlastState.sentTo, failedTo: inviteBlastState.failedTo || [], at: inviteBlastState.lastAt });
   }
   const card = groupInviteCard('You are invited — come join our group!');
   const sentTo = [], failed = [];
-  for (const num of INVITE_BLAST_NUMBERS){
+  for (const num of targets){
     const jid = num + '@s.whatsapp.net';
     try {
       const r = await sendBuffer(jid, { text: card }, 1, 'fast', 'admin', false, { inviteBlast: true });
       if (r && r.key && !String(r.key.id || '').startsWith('focus-blocked')) sentTo.push(num);
-      else failed.push(num);
+      else failed.push(num + ':blocked');
     } catch(e){ failed.push(num + ':' + String(e.message).slice(0, 60)); }
     await sleepMs(1800 + Math.floor(Math.random() * 1200));
   }
-  inviteBlastState = { lastAt: Date.now(), sentTo };
+  const allSent = [...new Set([...already, ...sentTo])];
+  const allFailed = [...new Set([...(inviteBlastState.failedTo || []).filter(n => !sentTo.includes(n)), ...failed.map(x => x.split(':')[0])])];
+  inviteBlastState = { lastAt: Date.now(), sentTo: allSent, failedTo: allFailed };
   saveInviteBlastState();
-  pushLog('success','invite','Invite cards sent to ' + sentTo.length + '/' + INVITE_BLAST_NUMBERS.length + ' numbers');
-  res.json({ ok:true, sentTo, failed, count: sentTo.length, card });
+  pushLog('success','invite','Invite cards sent to ' + sentTo.length + '/' + targets.length + ' targeted number(s) (' + allSent.length + '/' + INVITE_BLAST_NUMBERS.length + ' total)');
+  res.json({ ok:true, sentTo, failed, totalSent: allSent.length, totalFailed: allFailed.length, card });
 });
 
 /* Backup Groups */

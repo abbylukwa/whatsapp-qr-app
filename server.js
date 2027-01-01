@@ -176,6 +176,25 @@ const axios  = require('axios');
  * size-based autosend schedule and clean invite formatting */
 const v94 = require('./features-v94');
 const pinnedCategory = new Map();   /* chatJid -> pinned 18+ category key */
+/* ── v94.2 VARIED VIDEO RESPONSES ──
+ * Same prompt asked twice must hunt a DIFFERENT 18+ adult query, show a
+ * DIFFERENT wording and return a different clip (global dedup blocks
+ * repeat URLs). Never minor-coded — v94.cleanPrompt/varyVideoQuery scrub. */
+const videoPromptTurns = new Map();
+function varyVideoPrompt(chatJid, prompt){
+  const display = v94.cleanPrompt(prompt);
+  const key = display.toLowerCase().replace(/\s+/g, ' ');
+  const prev = videoPromptTurns.get(chatJid);
+  const turn = (prev && prev.key === key) ? (prev.turn + 1) : 0;
+  videoPromptTurns.set(chatJid, { key, turn });
+  return {
+    query: v94.varyVideoQuery(prompt, turn),
+    display, turn,
+    ack: v94.responseVariant('video', turn, v94.VIDEO_ACKS).replace('{q}', display),
+    captionFor: (title) => v94.responseVariant('video', turn, v94.VIDEO_CAPTIONS)
+      .replace('{q}', display).replace('{title}', String(title || display).slice(0, 75))
+  };
+}
 
 /* v68: document brain — optional requires so a missing package can NEVER
  * crash the boot. Bot still boots and answers if these fail to load.
@@ -266,10 +285,10 @@ const JOIN_QUEUE_FILE    = path.join(__dirname,'join_queue.json');
  * joinActive is true (!join on / panel toggle). Persisted so a restart
  * keeps the switch exactly where the boss left it. */
 const JOIN_ACTIVE_FILE   = path.join(__dirname,'data','join-active.json');
-const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '5', 10));
-const JOIN_MAX_PER_DAY       = 15;
-const JOIN_ACTIVE_HOUR_START = 8;
-const JOIN_ACTIVE_HOUR_END   = 22;
+const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '8', 10));
+const JOIN_MAX_PER_DAY       = Math.max(1, parseInt(process.env.JOIN_MAX_PER_DAY || '40', 10));
+const JOIN_ACTIVE_HOUR_START = 6;
+const JOIN_ACTIVE_HOUR_END   = 23;
 const JOIN_MIN_GAP_MS        = 25 * 60 * 1000;
 const JOIN_MAX_GAP_MS        = 75 * 60 * 1000;
 /* FIX/FEATURE: queue size was hardcoded 30, then 60 — v93.3.0 default 900
@@ -1415,6 +1434,9 @@ siteRotator.init({
   searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
   searchGif: (q, prefer) => scraperGif(q, false, prefer, null),
   searchVideo: (q, prefer) => scraperVideo(q, null, prefer, null),
+  groupSize: (jid) => groupSizeOf(jid),
+  mediaGateOpen: () => (typeof gateMediaOpen === 'function') ? gateMediaOpen() : true,
+  sendAlbum: (jid, urls, caption, opts) => sendPhotoAlbum(jid, urls, caption, Object.assign({ taskType: 'sched', nsfw: true }, opts || {})),
   sendImage: (jid, url, caption) => sendImageSafe(jid, url, caption, 3, 'slow', 'sched', false),
   sendGif: (jid, url, caption) => sendGifSafe(jid, url, caption, 3, 'slow', 'sched', false),
   sendVideo: (jid, vid, caption) => sendMediaUrl(jid, vid.mediaUrl, {
@@ -5680,11 +5702,12 @@ function queueJoin(code, addedBy='unknown', source='unknown'){
   pushLog('info','join',`Queued ${code} (${joinQueue.length}/${JOIN_QUEUE_MAX})`);
   return true;
 }
-/* v94 AUTO-JOIN GROUPS — invite links posted inside activated groups
- * are queued for the already-running join engine (joinActive gate,
- * policyCanJoin, dedup and daily caps still apply). */
+/* v94.2 AUTO-JOIN GROUPS — invite links posted inside activated groups
+ * are ALWAYS harvested into the join queue (even while the join gate is
+ * off: they park until !join on / panel switch). policyCanJoin, dedup,
+ * queue cap and daily caps still apply. */
 function autoQueueSeenInvites(text, addedBy){
-  if (!text || !joinActive) return 0;
+  if (!text) return 0;
   const re = /chat\.whatsapp\.com\/([A-Za-z0-9_-]{15,30})/g;
   let m, n = 0;
   while ((m = re.exec(String(text))) !== null){
@@ -6237,8 +6260,8 @@ let nextJoinGapMs = 0;
  *    welcomed by a media drop (mediaOnJoin). The main group stays the
  *    pinned admin group — nothing about it changes.
  * ══════════════════════════════════════════════════════════════ */
-const JOIN_IN_BATCH_GAP_MS  = LOADTEST ? [3 * 1000, 6 * 1000] : [4 * 60 * 1000, 9 * 60 * 1000];        /* joins inside one batch (sim: seconds) */
-const JOIN_BATCH_REST_MS    = LOADTEST ? [8 * 1000, 12 * 1000] : [40 * 60 * 1000, 90 * 60 * 1000];      /* rest between batches (sim: seconds) */
+const JOIN_IN_BATCH_GAP_MS  = LOADTEST ? [3 * 1000, 6 * 1000] : [3 * 60 * 1000, 6 * 60 * 1000];        /* joins inside one batch (sim: seconds) */
+const JOIN_BATCH_REST_MS    = LOADTEST ? [8 * 1000, 12 * 1000] : [20 * 60 * 1000, 40 * 60 * 1000];      /* rest between batches (sim: seconds) */
 let joinBatchLeft       = 0;    /* joins still allowed in the current batch */
 let joinNextActionAt    = 0;    /* earliest ts for the next join / batch */
 function scheduleGroupJoins(){
@@ -7891,7 +7914,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       const linkArg = args.slice(1).join(' ').trim();
       if (sub === 'on'){
         if (!joinQueue.length){ await reply('Join activated, but the queue is EMPTY — post invite link(s) first (or DM them to me). Batches of ' + JOIN_BATCH_SIZE + ' start as soon as a link lands.'); }
-        else { await reply('✅ JOIN ACTIVATED — ' + joinQueue.length + ' link(s) queued · ' + JOIN_BATCH_SIZE + ' per batch · random order · 4-9 min between joins, 40-90 min rest between batches · runs until ALL are done.'); }
+        else { await reply('✅ JOIN ACTIVATED — ' + joinQueue.length + ' link(s) queued · ' + JOIN_BATCH_SIZE + ' per batch · random order · 3-6 min between joins, 20-40 min rest between batches · up to ' + JOIN_MAX_PER_DAY + '/day · runs until ALL are done.'); }
         setJoinActive(true, 'whatsapp');
         break;
       }
@@ -8361,19 +8384,21 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
           : '') +
           '\nMembers can just type "give me a … video / pics / song" in this chat now.\nEverything else stays ignored.\nDownloading "' + arg + '"…');
       }
+      /* v94.2: same prompt asked again → different adult query + wording */
+      const vp = varyVideoPrompt(chatJid, arg);
       /* v92.9.14: language default site — never a random slot */
-      const dlPin = defaultSitePin('video', detectNsfw(arg), { cat: localCat(chatJid, chatJid) });
-      const ranked = await scraperVideoRanked(arg, { site: dlPin });
+      const dlPin = defaultSitePin('video', detectNsfw(vp.display), { cat: localCat(chatJid, chatJid) });
+      const ranked = await scraperVideoRanked(vp.query, { site: dlPin });
       if (ranked.length){
-        rememberVideoSearch(chatJid, ranked, arg);
+        rememberVideoSearch(chatJid, ranked, vp.display);
         const sent = await sendRelevantBatch(chatJid, 1, { taskType: 'admin' });
         if (sent){ resetDailyStats(); dailyStats.nsfwSent++; await reply('✅ Sent — say "next" for the next match.'); break; }
       }
-      await reply('Searching "'+arg+'" via scrapper...');
-      const r = await scraperVideo(arg, null, dlPin);
+      await reply(vp.ack);
+      const r = await scraperVideo(vp.query, null, dlPin);
       if (r.ok){
         await sendMediaUrl(chatJid, r.mediaUrl, {
-          kind: 'video', mimetype: r.mimetype || 'video/mp4', caption: '🎬 ' + (r.title || arg).slice(0, 90),
+          kind: 'video', mimetype: r.mimetype || 'video/mp4', caption: vp.captionFor(r.title),
           priority: 0, lane: 'fast', taskType: 'admin', typing: false
         });
         resetDailyStats(); dailyStats.nsfwSent++;
@@ -9570,16 +9595,17 @@ async function brainHandleGroup(chatJid, dec, opts){
       await sendBuffer(chatJid, { text:'⏳ You have used your 3 video requests for this hour — try again later.' }, 3, 'slow', 'group', true);
       return true;
     }
-    await sendBuffer(chatJid, { text:'🎬 Finding "' + q + '" — downloading, this takes a moment...' }, 3, 'slow', 'group', true);
+    const vp = varyVideoPrompt(chatJid, q);
+    await sendBuffer(chatJid, { text: vp.ack }, 3, 'slow', 'group', true);
     try {
-      const qr = await userQueueRun(chatJid, 'video', q, async () =>
-        scraperVideo(q, null, null, localCat(senderJid, chatJid, opts && opts.lang)));
+      const qr = await userQueueRun(chatJid, 'video', vp.query, async () =>
+        scraperVideo(vp.query, null, null, localCat(senderJid, chatJid, opts && opts.lang)));
       const r = qr.result;
       if (r.ok){
         if (!isAdmin && senderJid) videoScheduler.recordRequest(senderJid);
         await sendMediaUrl(chatJid, r.mediaUrl, {
           kind: 'video', mimetype: r.mimetype || 'video/mp4',
-          caption: '🎬 ' + (r.title || q).slice(0, 90),
+          caption: vp.captionFor(r.title),
           priority: 3, lane: 'slow', taskType: 'group', typing: false, nsfw: nsfw === true
         });
         resetDailyStats(); dailyStats.videosSent++;
@@ -10829,15 +10855,16 @@ async function handleMessage(msg){
             /* v92.9.14: no menu (probe found nothing) → the LANGUAGE
              * DEFAULT site, pinned — never a random slot */
             const gPin = defaultSitePin('video', isNsfw === true, { cat: gCat, lang: gLang, phone: senderJid || chatJid });
-            await sendBuffer(chatJid, { text:'🎬 Finding the best "' + vq + '" — downloading, this takes a moment...' }, 3, 'slow', 'group', true);
-            const qr = await userQueueRun(chatJid, 'video', vq, async () => {
-              const ranked = await scraperVideoRanked(vq, { site: gPin, boostCat: gCat });
+            const vp = varyVideoPrompt(chatJid, vq);
+            await sendBuffer(chatJid, { text: vp.ack }, 3, 'slow', 'group', true);
+            const qr = await userQueueRun(chatJid, 'video', vp.query, async () => {
+              const ranked = await scraperVideoRanked(vp.query, { site: gPin, boostCat: gCat });
               return { ok: ranked.length > 0, ranked };
             });
             const rs = qr.result;
             if (rs.ok){
               if (!isAdmin) videoScheduler.recordRequest(senderJid);
-              rememberVideoSearch(chatJid, rs.ranked, vq, isNsfw);
+              rememberVideoSearch(chatJid, rs.ranked, vp.display, isNsfw);
               const st = lastSearchByChat.get(chatJid);
               const sent = await sendRelevantBatch(chatJid, cnt.count, { taskType: 'group', nsfw: isNsfw === true, explicitCount: cnt.count });
               if (sent){
@@ -10850,14 +10877,14 @@ async function handleMessage(msg){
               }
               /* every ranked candidate failed → fall through to the old chain */
             }
-            const r = await userQueueRun(chatJid, 'video', vq, async () =>
-              scraperVideo(vq, null, gPin, gCat));
+            const r = await userQueueRun(chatJid, 'video', vp.query, async () =>
+              scraperVideo(vp.query, null, gPin, gCat));
             const rr = r.result;
             if (rr.ok){
               if (!isAdmin) videoScheduler.recordRequest(senderJid);
               await sendMediaUrl(chatJid, rr.mediaUrl, {
                 kind: 'video', mimetype: rr.mimetype || 'video/mp4',
-                caption: '🎬 ' + (rr.title || vq).slice(0, 90),
+                caption: vp.captionFor(rr.title),
                 priority: 3, lane: 'slow', taskType: 'group', typing: false, nsfw: isNsfw === true
               });
               resetDailyStats(); dailyStats.videosSent++;
@@ -13327,45 +13354,63 @@ app.get('/admin/group-links', function(req, res) {
   res.json({ links: links });
 });
 
-/* ═══ v94 SEND INVITE LINKS TO THE BOSS'S 11 NUMBERS ═══
+/* ═══ v94.1 INVITE DRIP TO THE BOSS'S 11 NUMBERS ═══
  * One formatted card per number (group name + blank line + link so
- * WhatsApp renders the group icon), paced to stay ban-safe, and never
- * sent twice (idempotent via a persisted timestamp). */
+ * WhatsApp renders the group icon). v94.1: the rapid 11-number burst
+ * was followed by a 401 logged-out — WhatsApp treats same-text blasts
+ * to unknown numbers as spam. Now ONE number per drip tick, spaced
+ * INVITE_DRIP_MINUTES (default 8m) apart, only while connected, and
+ * persisted per number so nobody ever gets the card twice. */
 const INVITE_BLAST_FILE = path.join(__dirname, 'data', 'invite-blast.json');
-let inviteBlastState = { lastAt: 0, sentTo: [] };
+const INVITE_DRIP_MS = Math.max(1, parseInt(process.env.INVITE_DRIP_MINUTES || '8', 10)) * 60 * 1000;
+let inviteBlastState = {
+  lastAt: 0, sentTo: ['27614159817','9374533641','93770189641','989930191478'], failedTo: []
+};
 try { inviteBlastState = Object.assign(inviteBlastState, JSON.parse(fs.readFileSync(INVITE_BLAST_FILE, 'utf8'))); } catch(e){}
 function saveInviteBlastState(){
   try { fs.mkdirSync(path.dirname(INVITE_BLAST_FILE), { recursive: true });
     fs.writeFileSync(INVITE_BLAST_FILE, JSON.stringify(inviteBlastState, null, 2)); } catch(e){}
 }
-app.post('/admin/invite-numbers', async function(req, res){
-  const force = !!(req.body && req.body.force);
-  const retryFailed = !!(req.body && req.body.retryFailed);
-  const already = new Set(inviteBlastState.sentTo || []);
-  const targets = retryFailed
-    ? INVITE_BLAST_NUMBERS.filter(n => !already.has(n))
-    : (force ? INVITE_BLAST_NUMBERS : INVITE_BLAST_NUMBERS.filter(n => !already.has(n)));
-  if (!targets.length){
-    return res.json({ ok:true, alreadySent:true, sentTo: inviteBlastState.sentTo, failedTo: inviteBlastState.failedTo || [], at: inviteBlastState.lastAt });
-  }
-  const card = groupInviteCard('You are invited — come join our group!');
-  const sentTo = [], failed = [];
-  for (const num of targets){
-    const jid = num + '@s.whatsapp.net';
+let inviteDripBusy = false;
+async function sendOneInvite(){
+  if (inviteDripBusy) return { ok:false, reason:'busy' };
+  inviteDripBusy = true;
+  try {
+    if (connectionStatus !== 'connected') return { ok:false, reason:'bot not connected' };
+    const already = new Set([...(inviteBlastState.sentTo || []), ...(inviteBlastState.failedTo || [])]);
+    const num = INVITE_BLAST_NUMBERS.find(n => !already.has(n));
+    if (!num) return { ok:true, done:true, sentTo: inviteBlastState.sentTo };
+    const card = groupInviteCard('You are invited — come join our group!');
+    let result;
     try {
-      const r = await sendBuffer(jid, { text: card }, 1, 'fast', 'admin', false, { inviteBlast: true });
-      if (r && r.key && !String(r.key.id || '').startsWith('focus-blocked')) sentTo.push(num);
-      else failed.push(num + ':blocked');
-    } catch(e){ failed.push(num + ':' + String(e.message).slice(0, 60)); }
-    await sleepMs(1800 + Math.floor(Math.random() * 1200));
-  }
-  const allSent = [...new Set([...already, ...sentTo])];
-  const allFailed = [...new Set([...(inviteBlastState.failedTo || []).filter(n => !sentTo.includes(n)), ...failed.map(x => x.split(':')[0])])];
-  inviteBlastState = { lastAt: Date.now(), sentTo: allSent, failedTo: allFailed };
-  saveInviteBlastState();
-  pushLog('success','invite','Invite cards sent to ' + sentTo.length + '/' + targets.length + ' targeted number(s) (' + allSent.length + '/' + INVITE_BLAST_NUMBERS.length + ' total)');
-  res.json({ ok:true, sentTo, failed, totalSent: allSent.length, totalFailed: allFailed.length, card });
+      const r = await sendBuffer(num + '@s.whatsapp.net', { text: card }, 1, 'fast', 'admin', false, { inviteBlast: true });
+      result = (r && r.key && !String(r.key.id || '').startsWith('focus-blocked')) ? 'sent' : 'blocked';
+    } catch(e){ result = 'error:' + String(e.message).slice(0, 60); }
+    if (result === 'sent') inviteBlastState.sentTo = [...new Set([...(inviteBlastState.sentTo || []), num])];
+    else inviteBlastState.failedTo = [...new Set([...(inviteBlastState.failedTo || []), num])];
+    inviteBlastState.lastAt = Date.now();
+    saveInviteBlastState();
+    pushLog('success','invite','Invite card ' + result + ' → ' + num + ' (' + inviteBlastState.sentTo.length + '/' + INVITE_BLAST_NUMBERS.length + ' done)');
+    return { ok:result === 'sent', result, num, sentTo: inviteBlastState.sentTo, remaining: INVITE_BLAST_NUMBERS.filter(n => ![...inviteBlastState.sentTo, ...inviteBlastState.failedTo].includes(n)).length };
+  } finally { inviteDripBusy = false; }
+}
+app.get('/admin/invite-numbers', function(req,res){
+  res.json({ ok:true, status: connectionStatus, sentTo: inviteBlastState.sentTo || [],
+    failedTo: inviteBlastState.failedTo || [], remaining: INVITE_BLAST_NUMBERS.filter(n => ![...(inviteBlastState.sentTo||[]), ...(inviteBlastState.failedTo||[])].includes(n)),
+    intervalMinutes: INVITE_DRIP_MS / 60000 });
 });
+app.post('/admin/invite-numbers', async function(req, res){
+  res.json(await sendOneInvite());
+});
+/* self-paced drip — starts on boot, sends at most 1 invite per tick,
+ * only while the bot is connected and only to numbers not yet tried. */
+setInterval(function(){
+  if (connectionStatus !== 'connected') return;
+  const already = new Set([...(inviteBlastState.sentTo || []), ...(inviteBlastState.failedTo || [])]);
+  if (INVITE_BLAST_NUMBERS.every(n => already.has(n))) return;
+  if (Date.now() - inviteBlastState.lastAt < INVITE_DRIP_MS) return;
+  sendOneInvite().catch(function(){});
+}, 60 * 1000).unref();
 
 /* Backup Groups */
 app.post('/admin/backup-groups', function(req, res) {

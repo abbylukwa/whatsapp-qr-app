@@ -100,8 +100,12 @@ const ACTION_WORDS = [
   ['suck', 'sucking adult'],
   ['danc', 'adult dancer']
 ];
+const COMMAND_VERBS_RE = /^(?:please\s+)?(?:download|give\s+me|send\s+me|show\s+me|get\s+me|find\s+me|fetch|play|watch)\s+/i;
+function cleanPrompt(input){
+  return adultSafe(String(input || '').replace(COMMAND_VERBS_RE, '').replace(/["'*_`]+/g, ' ')).replace(/\s+/g, ' ').trim();
+}
 function expandQuery(kind, input){
-  const raw = adultSafe(input);
+  const raw = cleanPrompt(input);
   if (!raw) return categoryQuery(kind || 'image', 'general', 0);
   const low = raw.toLowerCase();
   const res = resolveCategory(raw);
@@ -124,6 +128,38 @@ function expandQuery(kind, input){
     }
   }
   return base;
+}
+/* ── VARIED RESPONSES (no identical reply/video for the same prompt) ──
+ * The boss: "videos same prompt like download <adult category> downloads
+ * different responds not the same one". The same prompt asked twice must
+ * hunt a DIFFERENT adult query, return a different result (global dedup
+ * already blocks repeat URLs) and use different wording. All terms 18+. */
+const VIDEO_ACKS = [
+  '🎬 On it — pulling a fresh one for "{q}"…',
+  '🎬 Searching now for "{q}", give me a second…',
+  '🎬 Downloading a new "{q}" clip…',
+  '🎬 Got you — finding "{q}"…',
+  '🎬 Fresh pick coming up for "{q}"…'
+];
+const VIDEO_CAPTIONS = [
+  '🎬 {q} — {title}',
+  '🔥 {title} · {q}',
+  '▶️ {q} — {title}',
+  '✨ Fresh clip: {title}'
+];
+function responseVariant(kind, turn, vars){
+  const arr = vars || VIDEO_ACKS;
+  return arr[Math.abs(turn || 0) % arr.length];
+}
+function varyVideoQuery(input, turn){
+  const base = expandQuery('video', input);
+  const t = Math.abs(turn || 0);
+  if (!t) return base;
+  const acts = ACTIONS.video;
+  const extras = [...acts, ...Object.keys(CATEGORIES).filter(k => k !== 'general').map(k => categoryQuery('video', k, t))];
+  const extra = adultSafe(extras[t % extras.length]);
+  if (base.toLowerCase().includes(extra.toLowerCase())) return base;
+  return adultSafe(base + ' ' + extra);
 }
 function categoryListText(){
   return '🎯 *Adult categories* (18+ only — pick by name or `.cat <name>`):\n' +
@@ -262,7 +298,8 @@ function inviteCard(name, link, intro){
 }
 
 module.exports = {
-  CATEGORIES, ACTIONS, ALIASES, adultSafe, resolveCategory, expandQuery, categoryQuery, infinityQuery, categoryListText,
+  CATEGORIES, ACTIONS, ALIASES, adultSafe, cleanPrompt, resolveCategory, expandQuery, categoryQuery, infinityQuery, categoryListText,
+  VIDEO_ACKS, VIDEO_CAPTIONS, responseVariant, varyVideoQuery,
   fingerprint, isMediaSeen, markMediaSeen, filterFreshMedia, dedupStats,
   sniff, gifToWhatsappMp4, scheduleForSize, inviteLine, inviteCard
 };

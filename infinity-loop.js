@@ -43,6 +43,7 @@ const state = {
 };
 let deps = null;
 let timer = null;
+let timerGen = 0;
 let busy = false;
 
 function loadState(){
@@ -187,24 +188,32 @@ function getGroupNameSafe(forJid){
     } catch (e) { return null; }
 }
 
-function nextGapMs(){
+async function nextGapMs(){
     if (GAP_ENV) return GAP_ENV * 60 * 1000;
-    return 720 * 60 * 1000;   /* recomputed from live group size on every tick */
+    const jid = deps && deps.targetGroup ? deps.targetGroup() : null;
+    const sched = v94.scheduleForSize(await groupSizeOf(jid));
+    /* <10 members: check again in 30min instead of arming a 12h timer */
+    return (sched.active ? sched.gapMinutes * 60 * 1000 : 30 * 60 * 1000);
 }
 
 function scheduleNext(extraMs){
     if (timer) clearTimeout(timer);
-    const ms = extraMs != null ? extraMs : nextGapMs();
-    timer = setTimeout(async () => {
-        try {
-            const jid = deps.targetGroup();
-            const size = await groupSizeOf(jid);
-            const sched = v94.scheduleForSize(size);
-            log('info', 'group size ' + size + ' → ' + sched.note + ' (next gap ' + (sched.gapMinutes / 60) + 'h)');
-        } catch (e) {}
-        dropOnce().catch(e => log('warn', 'tick: ' + e.message));
-    }, ms);
-    if (timer.unref) timer.unref();
+    const gen = ++timerGen;
+    (async () => {
+        const ms = extraMs != null ? extraMs : await nextGapMs();
+        if (gen !== timerGen) return;   /* a newer schedule won */
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(async () => {
+            try {
+                const jid = deps.targetGroup();
+                const size = await groupSizeOf(jid);
+                const sched = v94.scheduleForSize(size);
+                log('info', 'group size ' + size + ' → ' + sched.note + ' (next gap ' + (sched.active ? (sched.gapMinutes / 60) + 'h' : '30min check') + ')');
+            } catch (e) {}
+            dropOnce().catch(e => log('warn', 'tick: ' + e.message));
+        }, ms);
+        if (timer.unref) timer.unref();
+    })();
 }
 
 function init(d){

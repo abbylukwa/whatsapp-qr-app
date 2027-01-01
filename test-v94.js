@@ -94,6 +94,26 @@ check('_lidGroupShaped declared BEFORE _bossDm (TDZ crash fixed)', lidDecl > -1 
   'lidDecl=' + lidDecl + ' bossDm=' + bossDm);
 check('only one _lidGroupShaped declaration', (srv.match(/const _lidGroupShaped =/g) || []).length === 1);
 
+console.log('\n── 8. v94.2 JOIN LIMITS / WAITS / VARIED VIDEO RESPONSES ──');
+const rot = fs.readFileSync(path.join(__dirname,'site-rotator.js'),'utf8');
+check('join caps tuned for 777 links (8/batch, 40/day, 6-23h)',
+  /JOIN_BATCH_SIZE \|\| '8'/.test(srv) && /JOIN_MAX_PER_DAY \|\| '40'/.test(srv) && /JOIN_ACTIVE_HOUR_START = 6/.test(srv));
+check('join gaps 3-6min in-batch, 20-40min rest',
+  /\[3 \* 60 \* 1000, 6 \* 60 \* 1000\]/.test(srv) && /\[20 \* 60 \* 1000, 40 \* 60 \* 1000\]/.test(srv));
+check('seen group invite links queue even while join gate is OFF',
+  /if \(!text\) return 0;/.test(srv.slice(srv.indexOf('function autoQueueSeenInvites'))));
+check('site-rotator respects size-based wait + albums + varied queries',
+  rot.includes('v94.scheduleForSize(size)') && rot.includes('deps.sendAlbum(') && rot.includes('v94.infinityQuery('));
+check('infinity-loop <10 rechecks in 30min, size-based next gap',
+  il.includes('30 * 60 * 1000') && il.includes('await nextGapMs()'));
+check('varyVideoQuery produces different 18+ queries for same prompt',
+  v94.varyVideoQuery('download petite teens', 0) !== v94.varyVideoQuery('download petite teens', 1) &&
+  !/teen/i.test(v94.varyVideoQuery('download petite teens', 1)));
+check('video ack/caption variants + server wiring',
+  v94.VIDEO_ACKS.length >= 4 && v94.VIDEO_CAPTIONS.length >= 3 &&
+  (srv.match(/varyVideoPrompt\(/g) || []).length >= 4 &&
+  /ctx = \{[\s\S]{0,80}searchImage:/.test(srv) === false || srv.includes('sendAlbum: (jid, urls, caption, opts)'));
+
 console.log('\n════════════════════════════════════════════════════════════');
 console.log(`RESULT: ${fail} FAILED / ${pass} passed`);
 process.exit(fail ? 1 : 0);

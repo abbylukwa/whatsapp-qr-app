@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeJSONAtomic } = require('./core/atomic');
+const v94 = require('./features-v94');
 
 const TZ_OFFSET_HOURS  = parseInt(process.env.TZ_OFFSET_HOURS || '2', 10);
 const ITEM_GAP_MIN_MS  = Math.max(2000, parseInt(process.env.ROTATION_ITEM_GAP_MS || '8000', 10));
@@ -44,6 +45,7 @@ const state = {
     sent: 0,
     failed: 0,
     lastWave: null,
+    lastWaveAt: 0,              /* v94.2: size-based wait between auto drops */
     rosterCache: null,          /* { at, sites: [...] } */
     rosterFilter: (process.env.ROTATION_SITES || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
 };
@@ -115,58 +117,65 @@ async function runWave(){
         if (!sites.length) return { ok: false, error: 'no sites in roster' };
         const hIdx = hourIndex();
         const active = activeSites(sites, hIdx);
-        /* v93.4.1 SETTLED QUERIES — the boss: "all the queries are settled,
-         * the search queries are unpredictable." The wave query is now
-         * DETERMINISTIC by hour: hourIndex % roster length — never random,
-         * always predictable from the log, but varied enough that each wave
-         * hunts different content. */
-        const waveQ = ROTATION_QUERIES[hIdx % ROTATION_QUERIES.length] || 'trending';
+        const size = (typeof deps.groupSize === 'function') ? await deps.groupSize(group) : 100;
+        const sched = v94.scheduleForSize(size);
+        if (!sched.active) return { ok: false, error: 'group under 10 members — autosend waits' };
+        /* v94.2: NEVER the same prompt twice. Every wave rotates a distinct
+         * 18+ adult category/action query; no minor-coded words ever. */
+        const waveQ = v94.infinityQuery('image', state.waves);
         summary.query = waveQ;
-        if (deps) deps.log('info', 'rotator', 'wave using settled query "' + waveQ + '" (' + active.length + ' active site(s), ' + (sites.length - active.length) + ' resting)');
-        let budget = WAVE_MAX_ITEMS;
+        /* 10-19 members → 1 album + 1 video per day (small, calm waves);
+         * bigger groups unlock more items per wave. */
+        const maxKinds = size < 20 ? 1 : size < 50 ? 2 : 3;
+        let budget = size < 20 ? Math.min(2, WAVE_MAX_ITEMS) : WAVE_MAX_ITEMS;
+        let kindsUsed = 0;
         for (const site of active){
-            if (budget <= 0) break;
+            if (budget <= 0 || kindsUsed >= maxKinds) break;
             try {
                 const kind = site.type;
-                const q = waveQ;   /* settled per-wave query — deterministic */
+                const q = v94.infinityQuery(kind, state.waves + active.indexOf(site));
                 if (kind === 'image'){
+                    /* v94.2: ONE ordered WhatsApp photo album, deduped —
+                     * never a jumbled one-by-one 8-15s stream. */
                     const r = await deps.searchImage(q, site.url);
-                    const imgs = (r && r.images || []).slice(0, Math.min(ALBUM_MAX, budget));
-                    summary.sites++;
-                    for (const url of imgs){            /* the album — seconds apart */
-                        try {
-                            await deps.sendImage(group, url, '🖼 ' + (site.name || '') + ' drop');
-                            summary.sent++; budget--; state.sent++;
-                            summary.items.push({ site: site.name, kind, url: String(url).slice(0, 90) });
-                        } catch (e) { summary.failed++; state.failed++; }
-                        if (budget > 0) await sleep(jitterGap());
-                        if (budget <= 0) break;
+                    const imgs = v94.filterFreshMedia((r && r.images) || [], Math.min(ALBUM_MAX, budget));
+                    if (!imgs.length) continue;
+                    summary.sites++; kindsUsed++;
+                    let sent;
+                    if (typeof deps.sendAlbum === 'function'){
+                        sent = await deps.sendAlbum(group, imgs, '🖼 ' + (site.name || '') + ' · ' + q, { max: imgs.length });
+                    } else {
+                        sent = 0;
+                        for (const url of imgs){ try { await deps.sendImage(group, url, '🖼 ' + (site.name || '') + ' drop'); sent++; } catch(e){} }
                     }
+                    summary.sent += sent; budget -= sent; state.sent += sent;
+                    summary.items.push({ site: site.name, kind, query: q, count: sent });
                 } else if (kind === 'gif'){
                     const r = await deps.searchGif(q, site.url);
-                    const gifs = (r && r.gifs || []).slice(0, Math.min(GIF_PER_SITE, budget));
-                    summary.sites++;
+                    const gifs = v94.filterFreshMedia((r && r.gifs) || [], Math.min(GIF_PER_SITE, budget));
+                    summary.sites++; kindsUsed++;
                     for (const url of gifs){
                         try {
-                            await deps.sendGif(group, url, '🎞 ' + (site.name || '') + ' drop');
+                            await deps.sendGif(group, url, '🎞 ' + (site.name || '') + ' · ' + q);
                             summary.sent++; budget--; state.sent++;
-                            summary.items.push({ site: site.name, kind, url: String(url).slice(0, 90) });
+                            summary.items.push({ site: site.name, kind, query: q, url: String(url).slice(0, 90) });
                         } catch (e) { summary.failed++; state.failed++; }
                         if (budget > 0) await sleep(jitterGap());
                         if (budget <= 0) break;
                     }
                 } else {                                   /* video */
-                    summary.sites++;
-                    for (let i = 0; i < VIDEO_PER_SITE && budget > 0; i++){
+                    summary.sites++; kindsUsed++;
+                    const perSite = size < 20 ? 1 : VIDEO_PER_SITE;
+                    for (let i = 0; i < perSite && budget > 0; i++){
                         try {
-                            const vid = await deps.searchVideo(q + (i ? ' part ' + (i + 1) : ''), site.url);
+                            const vid = await deps.searchVideo(v94.infinityQuery('video', state.waves + i), site.url);
                             if (vid && vid.ok && vid.mediaUrl){
-                                await deps.sendVideo(group, vid, '🎬 ' + (vid.title || site.name || '') + ' drop');
+                                await deps.sendVideo(group, vid, '🎬 ' + (vid.title || site.name || '') + ' · ' + q);
                                 summary.sent++; budget--; state.sent++;
                                 summary.items.push({ site: site.name, kind, title: String(vid.title || '').slice(0, 90) });
                             } else { summary.failed++; state.failed++; }
                         } catch (e) { summary.failed++; state.failed++; }
-                        if (budget > 0 && i < VIDEO_PER_SITE - 1) await sleep(jitterGap() * 2);
+                        if (budget > 0 && i < perSite - 1) await sleep(jitterGap() * 2);
                     }
                 }
             } catch (e) {
@@ -177,6 +186,7 @@ async function runWave(){
         }
         state.waves++;
         state.lastWave = summary;
+        state.lastWaveAt = Date.now();
         saveState();
         if (deps) deps.log('info', 'rotator', 'wave done — ' + summary.sent + ' sent / ' + summary.failed + ' failed across ' + summary.sites + ' site(s)');
         return { ok: true, ...summary };
@@ -188,10 +198,22 @@ async function runWave(){
 async function tick(){
     if (!state.enabled || waveRunning) return;
     const hk = hourKey();
-    if (state.lastHourKey === hk) return;      /* one wave per hour */
+    if (state.lastHourKey === hk) return;      /* one check per hour */
     state.lastHourKey = hk;
     saveState();
-    if (deps) deps.log('info', 'rotator', 'hourly wave starting (' + hk + ')');
+    /* v94.2: size-based wait — never outpace the boss's 10-19 → 1 album +
+     * 1 video/day schedule, 20-49 → 6h, 50-99 → 3h, 100+ → 2h. */
+    const size = (typeof deps.groupSize === 'function') ? await deps.groupSize(deps.targetGroup()) : 100;
+    const sched = v94.scheduleForSize(size);
+    if (!sched.active) return;
+    const waitMs = sched.gapMinutes * 60 * 1000;
+    if (state.lastWaveAt && Date.now() - state.lastWaveAt < waitMs) {
+        const leftMin = Math.ceil((waitMs - (Date.now() - state.lastWaveAt)) / 60000);
+        if (deps) deps.log('info', 'rotator', 'waiting ' + leftMin + 'min (group ' + size + ' → ' + sched.gapMinutes + 'min gap)');
+        return;
+    }
+    if (deps.mediaGateOpen && !deps.mediaGateOpen()) return;
+    if (deps) deps.log('info', 'rotator', 'wave starting (' + hk + ', group ' + size + ' → ' + sched.gapMinutes + 'min gap)');
     try { await runWave(); } catch (e) { if (deps) deps.log('error', 'rotator', 'wave: ' + e.message); }
 }
 

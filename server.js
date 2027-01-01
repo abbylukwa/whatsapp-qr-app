@@ -7685,7 +7685,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply('Sent.');
       break;
     }
-    case 'broadcast': case 'bcgroup': {
+    case 'broadcast': case 'bcgroup': case 'bc': {
       if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       if (!mainGroupJid){ await reply('Set main group first: `!setmain`'); break; }
       const m = args.slice(1).join(' ');
@@ -7706,6 +7706,16 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         resetDailyStats(); dailyStats.broadcastsSent += sent;
         try { adminReply(chatJid, 'Broadcast finished: ' + sent + '/' + batch.length + ' delivered.'); } catch (e) {}
       });
+      break;
+    }
+    case 'here': case 'announce': {
+      /* v93.4.4 boss control — broadcast to THIS group only ("either in
+       * my group or from my group"): the whole-group announcement, no
+       * other group touched. */
+      const m2 = args.slice(1).join(' ');
+      if (!m2){ await reply('Usage: !here <msg> — announcement to THIS group only'); break; }
+      await sendBuffer(chatJid, { text: '📢 *ANNOUNCEMENT*\n' + m2 }, 2, 'slow', 'admin', true);
+      await reply('✅ Announced in this group.');
       break;
     }
     case 'all': case 'bcdm': {
@@ -9187,6 +9197,64 @@ async function brainHandleGroup(chatJid, dec, opts){
   return false;
 }
 
+/* ═══ v93.4.4 FREE-API MEMBER TOOLS — real, zero-signup services the AI
+ * panel already advertises, now wired as member commands:
+ *   .weather <city>  Open-Meteo (geocoding + current, no key)
+ *   .crypto <coin>   CoinGecko simple price + 24h change
+ *   .song <query>    iTunes Search (top 3 tracks + links)
+ *   .news            Hacker News front page (Algolia, 1 request)
+ *   .dog             Dog CEO random pic URL
+ * All answers are TEXT — no downloads, no buffers, nothing to clean. ═══ */
+const COIN_IDS = { btc:'bitcoin', bitcoin:'bitcoin', eth:'ethereum', ethereum:'ethereum', usdt:'tether', usdc:'usd-coin', doge:'dogecoin', dogecoin:'dogecoin', bch:'bitcoin-cash', ltc:'litecoin', xrp:'ripple', sol:'solana', bnb:'binancecoin', trx:'tron', ada:'cardano', zec:'zcash' };
+async function freeApiAnswer(kind, arg){
+  arg = String(arg || '').trim();
+  try {
+    if (kind === 'weather'){
+      if (!arg){
+        const w = await getWeather('harare');
+        return '🌤 ' + weatherLine(w) + '\n(try: .weather bindura · .weather bulawayo)';
+      }
+      const g = await axios.get('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(arg) + '&count=1&language=en', { timeout: 8000 });
+      const hit = g.data && g.data.results && g.data.results[0];
+      if (!hit) return '🌍 Unknown place "' + arg + '" — try .weather harare';
+      const w = await axios.get('https://api.open-meteo.com/v1/forecast?latitude=' + hit.latitude + '&longitude=' + hit.longitude + '&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code', { timeout: 8000 });
+      const c = w.data && w.data.current;
+      if (!c) return 'Weather service is quiet — try again.';
+      return '🌤 *' + hit.name + (hit.country ? ', ' + hit.country : '') + '*\nTemperature: ' + c.temperature_2m + '°C\nHumidity: ' + c.relative_humidity_2m + '%\nWind: ' + Math.round((c.wind_speed_10m || 0) * 3.6) + ' km/h';
+    }
+    if (kind === 'crypto'){
+      if (!arg) return 'Usage: .crypto btc (or eth, doge, xrp, sol, ltc, ada, trx, bnb, zec)';
+      const id = COIN_IDS[arg.toLowerCase()] || arg.toLowerCase();
+      const r = await axios.get('https://api.coingecko.com/api/v3/simple/price?ids=' + encodeURIComponent(id) + '&vs_currencies=usd&include_24hr_change=true', { timeout: 8000 });
+      const d = r.data && r.data[id];
+      if (!d || !d.usd) return 'Rate-limited or unknown coin — try .crypto btc';
+      const ch = d.usd_24h_change != null ? ' (' + (d.usd_24h_change >= 0 ? '▲ +' : '▼ ') + Number(d.usd_24h_change).toFixed(1) + '% 24h)' : '';
+      return '💰 ' + arg.toUpperCase() + ' = $' + d.usd + ch;
+    }
+    if (kind === 'song'){
+      if (!arg) return 'Usage: .song <artist or title>  (example: .song jerusalema)';
+      const r = await axios.get('https://itunes.apple.com/search?term=' + encodeURIComponent(arg) + '&limit=3&media=music', { timeout: 8000 });
+      const rs = (r.data && r.data.results) || [];
+      if (!rs.length) return '🎵 Nothing for "' + arg + '" on the music index.';
+      return '🎵 *Music — "' + arg + '"*\n' + rs.map((s, i) => (i + 1) + '. ' + s.artistName + ' — ' + s.trackName + (s.collectionName ? ' (' + s.collectionName + ')' : '') + '\n   ▶ ' + (s.trackViewUrl || '')).join('\n');
+    }
+    if (kind === 'news'){
+      const r = await axios.get('https://hn.algolia.com/api/v1/search?tags=front_page', { timeout: 8000 });
+      const hits = ((r.data && r.data.hits) || []).slice(0, 5);
+      if (!hits.length) return '📰 Tech-news feed is quiet — try again later.';
+      return '📰 *Tech news right now*\n' + hits.map((h, i) => (i + 1) + '. ' + (h.title || '') + '\n   🔗 https://news.ycombinator.com/item?id=' + h.objectID).join('\n');
+    }
+    if (kind === 'dog'){
+      const r = await axios.get('https://dog.ceo/api/breeds/image/random', { timeout: 8000 });
+      if (!(r.data && r.data.message)) return '🐶 The dog-picture service is quiet — try again.';
+      return '🐶 ' + r.data.message;
+    }
+  } catch (e){
+    return '⚠️ ' + kind + ' service unreachable right now — try again in a minute.';
+  }
+  return 'Unknown service.';
+}
+
 async function handleMessage(msg){
   if (!sock) return;
 
@@ -9934,6 +10002,11 @@ async function handleMessage(msg){
 
   /* ═══ GROUP MESSAGES — v87 WHITELIST + LANGUAGE GATES ═══ */
   if (isGroup){
+    /* v93.4.4 CAPTURE-BEFORE-MODERATION — the archive + radar must see
+     * the link even when antilink deletes the message (the boss: members
+     * search "group links or things advertised"). Deletion still happens
+     * exactly as before — the content is just REMEMBERED first. */
+    try { for (const c of extractInviteCodes(text)) linkArchiveRemember(c, text, senderJid, chatJid); } catch (_capE) {}
     /* v72.2: respect the verdict — if antilink deleted+warned, STOP.
      * Before, the return value was ignored, so a link post could also
      * trigger the brain/legacy chain (e.g. the bot handing out the join
@@ -10049,12 +10122,21 @@ async function handleMessage(msg){
        * harvest) with the Shona↔English dictionary; the old group-archive
        * scan stays as the fallback. Deterministic — before the brain. ═══ */
       {
-        const _sm = /^([.!])(search|find|links|grouplinks)\b[ \t]*([\s\S]*)$/i.exec(String(text || '').trim());
+        const _sm = /^([.!])(search|find|links|grouplinks|weather|crypto|song|news|dog)\b[ \t]*([\s\S]*)$/i.exec(String(text || '').trim());
         if (_sm){
           const _cmdName = _sm[2].toLowerCase();
+          /* v93.4.4 FREE-API MEMBER TOOLS — the boss: "🌐 Free APIs — no
+           * signup — make this real". Zero keys, one light axios call per
+           * ask, text-only answers (no media buffers — 512MB stays light). */
+          if (/^(weather|crypto|song|news|dog)$/.test(_cmdName)){
+            await sendBuffer(chatJid, { text: await freeApiAnswer(_cmdName, (_sm[3] || '').trim().slice(0, 80)) }, 3, 'slow', 'group', true);
+            return;
+          }
           if (_cmdName === 'links' || _cmdName === 'grouplinks'){
             if (radar.isEnabled()){
-              await sendBuffer(chatJid, { text: radar.linksSummary() }, 3, 'slow', 'group', true);
+              /* v93.4.4: .links <word> filters the index; plain .links now
+               * shows a FRESH section so new member links surface at once */
+              await sendBuffer(chatJid, { text: radar.linksSummary((_sm[3] || '').trim().slice(0, 60)) }, 3, 'slow', 'group', true);
               return;
             }
             await sendBuffer(chatJid, { text: linksArchiveSummary() }, 3, 'slow', 'group', true);
@@ -10635,6 +10717,22 @@ async function connectBot(){
       }
     });
     sock.ev.on('group-participants.update', async (u)=>{ try { await handleParticipants(u); } catch(e){ pushLog('error','group',e.message); } });
+    sock.ev.on('groups.update', function(us){
+      /* v93.4.4 TRACK RENAMES — the boss renames groups ("ima change the
+       * groupname to be something else"): JID-keyed state never breaks,
+       * but registry NAMES must follow or cards and logs show stale titles. */
+      try {
+        for (const u of (us || [])){
+          if (!u || !u.id || !u.subject) continue;
+          const g = groupRegistry.get(u.id);
+          if (g) g.subject = u.subject;
+          const jg = joinedGroups.get(u.id);
+          if (jg) jg.name = u.subject;
+          try { saveGroupRegistry(); } catch (_re) {}
+          pushLog('info','group','group renamed → "' + u.subject + '" (' + u.id.slice(0, 22) + '…)');
+        }
+      } catch(e){ pushLog('warn','group','groups.update failed: ' + e.message); }
+    });
     sock.ev.on('messages.upsert', async function(data){
       const messages = data.messages || [];
       /* v92.9.9g FLOODPROOF intake — handlers run in a BOUNDED pool, never

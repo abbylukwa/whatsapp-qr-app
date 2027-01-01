@@ -136,8 +136,12 @@ async function dropOnce(targetJid){
     if (busy){ log('info', 'previous cycle still sending — skipped this tick'); return; }
     const jid = (targetJid && String(targetJid).endsWith('@g.us')) ? targetJid : deps.targetGroup();
     if (!jid || !deps.isActiveGroup(jid)){
-        log('warn', 'target group not activated — cycle skipped (nothing leaves the focus)');
-        if (!targetJid) scheduleNext();
+        /* v93.4.4: RETRY SOON, not in a full gap — on a fresh deploy the
+         * group activates a few seconds AFTER this timer fires, and a
+         * 10-min sleep meant the first drop was lost entirely (deploy
+         * log 08:40:23 'cycle skipped'). Retry in 60s instead. */
+        log('warn', 'target group not activated — retrying in 60s (nothing leaves the focus)');
+        if (!targetJid) scheduleNext(60 * 1000);
         return;
     }
     busy = true;

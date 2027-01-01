@@ -117,9 +117,12 @@ function loadAll(){
 /* ═══ helpers ═══ */
 function maskPhone(p, forceFull){
   if (!p) return '';
-  const d = String(p).replace(/\s+/g, '');
+  /* v93.4.4: accept raw JIDs — '263…@s.whatsapp.net' / '…@lid' — strip the
+   * host BEFORE masking, so a live-harvested JID can never leak whole. */
+  const hadHost = /@/.test(String(p));
+  const d = String(p).split('@')[0].split(':')[0].replace(/\s+/g, '');
   if (state.mask && !forceFull) return d.length > 5 ? d.slice(0, -3).replace(/\d(?=\d{3})/g, (c, i) => (i < 6 ? c : '*')) + '***' : '***';
-  return String(p);
+  return hadHost ? ('+' + d) : String(p);
 }
 function firstSender(entry){
   if (Array.isArray(entry.senders) && entry.senders.length){
@@ -132,6 +135,9 @@ function allAdEntries(){
   const out = [];
   for (const [cat, arr] of Object.entries(seeds.ads)) if (Array.isArray(arr)) for (const a of arr) out.push(Object.assign({ cat }, a));
   for (const e of live) if (e.kind === 'ad') out.push({ cat: e.cat || 'ads', text: e.text, sender: e.sender, date: e.date || '', chat: e.chat || '' });
+  /* v93.4.4: plain member messages are searchable too (kind 'msg') —
+   * houses for rent, stand sales, bales, whatever the firehose saw. */
+  for (const e of live) if (e.kind === 'msg') out.push({ cat: 'message', text: e.text, sender: e.sender, date: e.date || '', chat: e.chat || '' });
   return out;
 }
 function allLinkEntries(){
@@ -155,9 +161,17 @@ function expandTokens(q){
   }
   return [...set];
 }
-function dateOf(s){ /* dd/mm/yyyy → sortable yyyymmdd (0 if unknown) */
-  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(s || ''));
-  return m ? (m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0')) : 0;
+function dateOf(s){ /* dd/mm/yyyy · yyyy-mm-dd · epoch-ms → sortable yyyymmdd (0 if unknown)
+  * v93.4.4 FIX: live-harvest entries use todayKey() = 'yyyy-mm-dd' ISO;
+  * the old parser only read dd/mm/yyyy, so EVERY live link sorted as 0
+  * and the Fresh section never showed a link a member just shared. */
+  const t = String(s || '');
+  const dmy = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t);
+  if (dmy) return dmy[3] + dmy[2].padStart(2, '0') + dmy[1].padStart(2, '0');
+  const iso = /(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  if (iso) return iso[1] + iso[2] + iso[3];
+  const n = Number(t);
+  return (Number.isFinite(n) && n > 1e11) ? new Date(n).toISOString().slice(0, 10).replace(/-/g, '') : 0;
 }
 function scoreText(textL, tokens, catName){
   let hits = 0;
@@ -236,13 +250,35 @@ function emojiFor(cat){
 }
 
 /* ═══ .links — every invite link the index holds ═══ */
-function linksSummary(){
+/* v93.4.4: linksSummary(filter) — optional word filter AND a FRESH
+ * section. Before, only the top-10 most-shared showed, so a link a
+ * member shared seconds ago (n=1) never surfaced and tests/real users
+ * saw nothing new. Now: 5 most-shared + 5 freshest, newest first. */
+function linksSummary(filter){
+  const f = String(filter || '').trim().toLowerCase();
   const all = allLinkEntries().filter(l => !l.chType);
-  const top = all.sort((a, b) => (b.n || 1) - (a.n || 1)).slice(0, 10);
-  if (!top.length) return '📡 No group links in the index yet.';
-  return '📡 *RADAR links* — ' + all.length + ' in the index (most-shared first):\n\n' +
-    top.map((l, i) => (i + 1) + '. ' + l.link + (l.n > 1 ? ' (' + l.n + '×)' : '') + '\n   📞 ' + maskPhone(l.sender) + (l.text ? ' — "' + String(l.text).slice(0, 60) + '"' : '')).join('\n') +
-    '\n\nSearch by name/word: .search <word> · full list on the panel.';
+  const matching = f ? all.filter(l => ((l.text || '') + ' ' + (l.link || '')).toLowerCase().includes(f)) : all;
+  if (!matching.length) return '📡 No group links' + (f ? ' matching "' + f + '"' : '') + ' in the index yet.';
+  const fmt = (l) => l.link + (l.n > 1 ? ' (' + l.n + '×)' : '') +
+    (l.sender ? '\n   📞 ' + maskPhone(l.sender) : '') +
+    (l.text ? ' — "' + String(l.text).slice(0, 60) + '"' : '');
+  const top = matching.slice().sort((a, b) => (b.n || 1) - (a.n || 1)).slice(0, 5);
+  const recent = matching.slice().sort((a, b) => dateOf(b.date) - dateOf(a.date)).slice(0, 5)
+    .filter(l => !top.includes(l)).slice(0, 5);
+  const secs = [];
+  if (top.length) secs.push('*Most shared:*\n' + top.map((l, i) => (i + 1) + '. ' + fmt(l)).join('\n'));
+  if (recent.length) secs.push('*Fresh (newest first):*\n' + recent.map((l, i) => (i + 1) + '. ' + fmt(l)).join('\n'));
+  return '📡 *RADAR links*' + (f ? ' — "' + f + '"' : '') + ' — ' + matching.length + ' in the index\n\n' +
+    secs.join('\n\n') + '\n\nSearch: .search <word> · filtered: .links <word> · full list on the panel.';
+}
+/* v93.4.4: debounced live-index persistence — every group message now
+ * feeds the index, so saveLive() must not write the whole file per
+ * message. 20s debounce; state counters still save immediately. */
+let saveLiveTimer = null;
+function saveLiveSoon(){
+  if (saveLiveTimer) return;
+  saveLiveTimer = setTimeout(function(){ saveLiveTimer = null; try { saveLive(); } catch (e) {} }, 20000);
+  if (saveLiveTimer.unref) saveLiveTimer.unref();
 }
 
 /* ═══ LIVE HARVEST — the firehose feeds the index ═══ */
@@ -272,8 +308,18 @@ function harvest(chatJid, senderJid, text, meta){
       if (re.test(t)){ push({ kind: 'ad', key: 'A' + cat + '|' + String(t).slice(0, 60), text: t.slice(0, 250), cat, sender: senderJid || '', chat: meta.group || chatJid || '', date: day }); break; }
     }
   }
+  /* v93.4.4 MESSAGE TEXT INDEX — the boss: members search "anything …
+   * things advertised in a group like houses". Plain posted text (no
+   * contact needed) becomes searchable: the firehose's own words.
+   * Commands and one-word grunts are not worth indexing. */
+  if (!/^[.!!]/.test(t)){
+    const _words = t.split(/\s+/).filter(Boolean);
+    if (_words.length >= 3){
+      push({ kind: 'msg', key: 'M' + String(t).slice(0, 80), text: String(t).slice(0, 250), cat: 'message', sender: senderJid || '', chat: meta.group || chatJid || '', date: day });
+    }
+  }
   if (added){
-    saveLive(); saveState();
+    saveLiveSoon(); saveState();
     if (deps) deps.log('info', 'radar', 'harvested ' + added + ' entr' + (added === 1 ? 'y' : 'ies') + ' from ' + (meta.group || chatJid || 'dm') + (meta.source ? ' (' + meta.source + ')' : '') + ' — index +' + live.length + ' live');
   }
   return added;
@@ -305,7 +351,7 @@ function init(d){
   if (deps.log) deps.log('success', 'radar',
     'ready — ' + (state.enabled ? 'ON' : 'OFF') + ' · index: ' + state.seeds.links + ' links · ' + state.seeds.channels + ' channels · ' + state.seeds.ads + ' ads · ' + state.seeds.contacts + ' contacts · ' + live.length + ' live · members: .search <anything> (Shona + English)');
   const api = {
-    search, harvest, linksSummary, status, card,
+    search, harvest, linksSummary, status, card, flushLive: function(){ if (saveLiveTimer){ clearTimeout(saveLiveTimer); saveLiveTimer = null; try { saveLive(); } catch (e) {} } },
     setEnabled(v){ state.enabled = !!v; saveState(); return state.enabled; },
     setMask(v){ state.mask = !!v; saveState(); return state.mask; },
     isEnabled(){ return !!state.enabled; },

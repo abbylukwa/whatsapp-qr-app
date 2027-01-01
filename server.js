@@ -940,6 +940,15 @@ function loadJoinActive(){
     const s = JSON.parse(fs.readFileSync(JOIN_ACTIVE_FILE,'utf8')) || {};
     joinActive = !!s.active; joinRunStats = s.runStats || joinRunStats;
     if (joinActive) pushLog('info','join','join was left ACTIVATED before restart — ' + joinQueue.length + ' link(s) queued, scheduler armed');
+  } else if (joinQueue.length > 0){
+    /* v94: FRESH-DEPLOY AUTO-START — Render wipes data/ on every deploy, so
+     * the switch file is GONE while the 777-link queue (repo root) survives.
+     * The boss: "now its time to do the 15-30s join per link until all links
+     * are done" — a full queue with no switch file = start the run. If the
+     * boss later turns the switch OFF (!join off), the file exists and the
+     * OFF state is respected forever. */
+    joinActive = true;
+    pushLog('success','join','fresh deploy + ' + joinQueue.length + ' link(s) queued + no switch file — join run AUTO-STARTS (15-30s per link until all are done; !join off cancels)');
   } } catch(e){}
 }
 function saveJoinActive(){

@@ -297,6 +297,10 @@ function buildPrompt(text, ctx){
   if (ctx.activated !== undefined) parts.push(ctx.activated
     ? 'Group status: ACTIVATED by the boss — chat replies are wanted here.'
     : 'Group status: NOT activated — only direct requests to the bot deserve a response; ordinary chatter = ignore.');
+  /* v94: A MENTION IS A COMMAND — the boss: "any message when the username
+   * is mentioned the bot is supposed to reply". The prompt tells the model;
+   * aiDecide below also force-flips an ignore to a chat reply. */
+  if (ctx.mentioned) parts.push('THE BOT IS MENTIONED/REPLIED-TO/NAMED in the latest message — a reply is REQUIRED (action chat or media; NEVER ignore).');
   if (Array.isArray(ctx.recent) && ctx.recent.length){
     /* v93.2: the boss asked for the AI to see the 15 RECENT conversation
      * messages — the server already passes convoLines(chatJid, 15); the
@@ -333,6 +337,13 @@ async function aiDecide(text, ctx){
     const raw = await askBrainJson(MODE_SYS[mode], buildPrompt(clean, ctx));
     if (!raw){ stats.fallbacks++; return null; }
     const dec = sanitizeDec(raw, mode);
+    if (dec){
+      /* v94: MENTION FORCES A REPLY — an ignored mention flips to chat */
+      if (ctx.mentioned && dec.action === 'ignore'){
+        DEPS.log('info','brain','mentioned → forced reply (was ignore)');
+        dec = { action: 'chat', confidence: 0.95, nsfw: dec.nsfw === true };
+      }
+    }
     if (!dec){
       stats.fallbacks++;
       DEPS.log('warn','brain','rejected malformed decision (mode ' + mode + ')');

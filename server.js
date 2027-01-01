@@ -285,10 +285,14 @@ const JOIN_QUEUE_FILE    = path.join(__dirname,'join_queue.json');
  * joinActive is true (!join on / panel toggle). Persisted so a restart
  * keeps the switch exactly where the boss left it. */
 const JOIN_ACTIVE_FILE   = path.join(__dirname,'data','join-active.json');
-const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '8', 10));
-const JOIN_MAX_PER_DAY       = Math.max(1, parseInt(process.env.JOIN_MAX_PER_DAY || '40', 10));
+/* v94: THE BOSS — "15-30s join per link until ALL links are done":
+ * one continuous run (no batch rest), the daily cap is lifted.
+ * JOIN_BATCH_SIZE / JOIN_MAX_PER_DAY envs restore the old pacing.
+ * Hours follow v94.2's tuned window (06-23). */
+const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '10000', 10));
+const JOIN_MAX_PER_DAY       = Math.max(15, parseInt(process.env.JOIN_MAX_PER_DAY || '1000000', 10));
 const JOIN_ACTIVE_HOUR_START = 6;
-const JOIN_ACTIVE_HOUR_END   = 23;
+const JOIN_ACTIVE_HOUR_END   = 23
 const JOIN_MIN_GAP_MS        = 25 * 60 * 1000;
 const JOIN_MAX_GAP_MS        = 75 * 60 * 1000;
 /* FIX/FEATURE: queue size was hardcoded 30, then 60 — v93.3.0 default 900
@@ -1354,6 +1358,13 @@ async function testAllProviders(){
  *  Toggle: !brain on|off|status  ·  env AI_BRAIN=false.
  * ══════════════════════════════════════════════════════════════ */
 const brain = require('./brain');
+/* v94 GAMES — truth/spicy/dare/party + numbered bank + AI invent/refine */
+const gamesCtl = require('./games');
+gamesCtl.initGames({
+  askAI: function(p, s){ return askAI(p, s); },
+  log: function(tag, mod, msg){ pushLog(tag, 'games', String(mod || msg || '')); },
+  nsfwOpen: function(){ return isNsfwWindow(); }
+});
 brain.initBrain({
   getProviders: healthyAiProviders,
   markOk:  markAiOk,
@@ -2724,6 +2735,44 @@ function extractCountFromQuery(q){
   }
   return { count, query: toks.join(' ').trim() };
 }
+/* ═══ v94 NEVER-REPEAT MEDIA — the boss: "make sure they don't send the
+ * same thing no matter what". Every delivered image/gif URL is recorded
+ * (data/media-history.json, capped) and future searches skip it. ═══ */
+const MEDIA_HISTORY_FILE = path.join(__dirname, 'data', 'media-history.json');
+const MEDIA_HISTORY_CAP = 8000;
+let mediaHistory = new Map();          /* url -> ts */
+try { if (fs.existsSync(MEDIA_HISTORY_FILE)){
+  const raw = JSON.parse(fs.readFileSync(MEDIA_HISTORY_FILE, 'utf8'));
+  if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) mediaHistory.set(k, v);
+} } catch(_e){}
+let mediaHistoryDirty = false;
+function rememberMediaSent(url){
+  if (!url) return;
+  mediaHistory.set(String(url), Date.now());
+  mediaHistoryDirty = true;
+  if (mediaHistory.size > MEDIA_HISTORY_CAP){
+    const drop = mediaHistory.size - MEDIA_HISTORY_CAP;
+    let dropped = 0;
+    for (const k of mediaHistory.keys()){ mediaHistory.delete(k); if (++dropped >= drop) break; }
+  }
+  saveMediaHistorySoon();
+}
+function mediaAlreadySent(url){ return url ? mediaHistory.has(String(url)) : false; }
+let mediaHistorySaveTimer = null;
+function saveMediaHistorySoon(){
+  if (mediaHistorySaveTimer) return;
+  mediaHistorySaveTimer = setTimeout(function(){
+    mediaHistorySaveTimer = null;
+    if (!mediaHistoryDirty) return;
+    mediaHistoryDirty = false;
+    try {
+      fs.mkdirSync(path.dirname(MEDIA_HISTORY_FILE), { recursive: true });
+      fs.writeFileSync(MEDIA_HISTORY_FILE, JSON.stringify(Object.fromEntries(mediaHistory)));
+    } catch(_e){}
+  }, 20000);
+  if (mediaHistorySaveTimer.unref) mediaHistorySaveTimer.unref();
+}
+
 function rememberSearch(chatJid, kind, results, query, nsfw){
   markMediaRequest(chatJid);
   const list = (results || []).filter(u => typeof u === 'string' && u);
@@ -2853,14 +2902,21 @@ async function sendRelevantBatch(chatJid, count, opts = {}){
      * picture") even with 121 live URLs behind it. Walk down the ranked
      * list until the batch is filled or the budget is spent — the video
      * branch already did this; now images and gifs do too. */
+    /* v94 ALBUM MODE — consecutive items of ONE search = one album: the
+     * FIRST image carries the query caption, the rest go bare so WhatsApp
+     * shows a clean photo set. Already-seen URLs are skipped forever
+     * (never-repeat). */
     let tries = 0;
-    while (sent < n && st.idx < st.results.length && tries < 12){
+    while (sent < n && st.idx < st.results.length && tries < 40){
       tries++;
       const url = st.results[st.idx];
       st.idx++;
+      if (mediaAlreadySent(url)) continue;                    /* v94: never the same thing twice */
       const label = st.idx + '/' + st.results.length;
-      const res = await sendFirstWorking(chatJid, [url], st.kind, opts.caption || label, { taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true });
+      const cap  = (sent === 0) ? (st.query ? ('📸 ' + String(st.query).slice(0, 70)) : (opts.caption || label)) : '';
+      const res = await sendFirstWorking(chatJid, [url], st.kind, cap, { taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true });
       if (res.ok){
+        rememberMediaSent(url);                               /* v94: logged as delivered */
         sent++;
         if (sent < n) await sleepMs(1200 + Math.random() * 800);   /* human pace between sends */
       }
@@ -5334,7 +5390,10 @@ let deploySelfTestTries = 0;
 const SELFTEST_QUERY = 'baddie';
 function selftestSlotLabel(s){ return String((s && s.name) || (s && s.url) || '?').replace(/\s*\(.*?\)\s*/g, '').trim(); }
 async function deploySelfTest(){
-  if ((process.env.DEPLOY_SELFTEST || '') === '0'){ deploySelfTestDone = true; pushLog('info','selftest','disabled (DEPLOY_SELFTEST=0)'); return 'done'; }
+  /* v94: THE BOSS — "remove all the deploy tests and the deploy messages".
+   * The self-test is OFF unless explicitly forced on with DEPLOY_SELFTEST=1:
+   * its test images + the DEPLOY CHECK roster were landing in the GROUP. */
+  if ((process.env.DEPLOY_SELFTEST || '0') !== '1'){ deploySelfTestDone = true; pushLog('info','selftest','disabled (boss order: no deploy tests, no deploy messages)'); return 'done'; }
   /* v92.9.31: ONCE PER DEPLOY, not once per boot — OOM restarts reset the
    * in-memory flag and re-ran the whole self-test (5 hunts + sends) on an
    * already-panting box, feeding the restart loop. File marker keyed on
@@ -6243,6 +6302,31 @@ function scheduleDailyReport(){
   pushLog('info','system','scheduleDailyReport started');
 }
 
+/* ═══ v94 CROSS-GROUP INVITES — the boss: "send the link with some space
+ * between groupname and link so that when sending on whatsapp it shows
+ * the group icon": group name on its own line, blank line, then the raw
+ * invite link — WhatsApp renders that as the real invite card. ═══ */
+async function promoteAllGroups(targetJid){
+  if (!sock || connectionStatus !== 'connected' || !targetJid) return 0;
+  const targets = [...joinedGroups.keys()].filter(function(j){
+    return j.endsWith('@g.us') && j !== targetJid && canSendToGroup(j).ok;
+  });
+  let sentN = 0;
+  for (const jid of targets){
+    let code = null;
+    try { code = await sock.groupInviteCode(jid); } catch(_e){ /* some groups need admin */ }
+    if (!code) continue;
+    const name = getGroupName(jid) || 'Our group';
+    try {
+      await sendBuffer(targetJid, { text: name + '\n\nhttps://chat.whatsapp.com/' + code }, 2, 'slow', 'group', false);
+      sentN++;
+      await sleepMs(2500 + Math.floor(Math.random() * 3500));
+    } catch(e){ pushLog('warn','promote','invite send refused → ' + (getGroupName(targetJid) || targetJid) + ': ' + e.message); }
+  }
+  pushLog('info','promote','invites: ' + sentN + '/' + targets.length + ' sent into ' + (getGroupName(targetJid) || targetJid));
+  return sentN;
+}
+
 let nextJoinGapMs = 0;
 /* ══════════════════════════════════════════════════════════════
  * v93.3.0 JOIN SCHEDULER — RESTORED with the boss's new spec:
@@ -6260,8 +6344,8 @@ let nextJoinGapMs = 0;
  *    welcomed by a media drop (mediaOnJoin). The main group stays the
  *    pinned admin group — nothing about it changes.
  * ══════════════════════════════════════════════════════════════ */
-const JOIN_IN_BATCH_GAP_MS  = LOADTEST ? [3 * 1000, 6 * 1000] : [3 * 60 * 1000, 6 * 60 * 1000];        /* joins inside one batch (sim: seconds) */
-const JOIN_BATCH_REST_MS    = LOADTEST ? [8 * 1000, 12 * 1000] : [20 * 60 * 1000, 40 * 60 * 1000];      /* rest between batches (sim: seconds) */
+const JOIN_IN_BATCH_GAP_MS  = LOADTEST ? [3 * 1000, 6 * 1000] : [15 * 1000, 30 * 1000];   /* v94: 15-30s per link — the boss's spec */
+const JOIN_BATCH_REST_MS    = LOADTEST ? [8 * 1000, 12 * 1000] : [15 * 1000, 30 * 1000];   /* v94: batch rest collapses to the same 15-30s pace — one continuous run */
 let joinBatchLeft       = 0;    /* joins still allowed in the current batch */
 let joinNextActionAt    = 0;    /* earliest ts for the next join / batch */
 function scheduleGroupJoins(){
@@ -6316,6 +6400,13 @@ function scheduleGroupJoins(){
         /* media drop + invite card in the fresh group */
         mediaOnJoin(res, size || 1, true);
         advertiseGroupLink(res, 'self').catch(function(){});
+        /* v94: THE BOSS — "after every join bot sends an invite to each
+         * group": the fresh group gets the invite card of every OTHER
+         * group the bot is in (name + blank line + link = icon preview). */
+        const _promoTarget = res;
+        setTimeout(function(){
+          promoteAllGroups(_promoTarget).catch(function(e){ pushLog('warn','promote','after-join invites failed: ' + e.message); });
+        }, 45 * 1000 + Math.floor(Math.random() * 45000)).unref && (function(){})();
       }
     } catch(e){
       dailyStats.failed++; joinRunStats.failed++;
@@ -6920,6 +7011,17 @@ async function refreshGroupRegistry(){
         updatedAt: Date.now()
       });
       if (!joinedGroups.has(jid)){ discoverGroup(jid); added++; }
+      /* v94: THE BOSS — "make sure the bot responds to admin and all the
+       * group messages": EVERY group the bot is in is AUTO-ACTIVATED.
+       * Replies + AI + media live everywhere (the old born-silent rule is
+       * gone; ALL_GROUPS_AUTO_ACTIVATE=0 restores it). */
+      if ((process.env.ALL_GROUPS_AUTO_ACTIVATE || '1') !== '0' && !accessCtl.isGroupActive(jid)){
+        try {
+          accessCtl.addGroup(jid);
+          accessCtl.activateGroup(jid, { by: 'auto-all', name: meta.subject || 'group' });
+          pushLog('success','access','auto-activated (all-groups rule): ' + (meta.subject || jid));
+        } catch(_e){}
+      }
       recordParticipantPairs(meta);   /* v92.9.28: harvest lid↔pn pairs for the focus lock */
     }
     if (lidMapDirty) saveLidMap();
@@ -8063,6 +8165,18 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       ].join('\n'));
       break;
     }
+    case 'promote': {
+      /* v94: blast the invite links of ALL groups into every activated group */
+      const targets = [...joinedGroups.keys()].filter(j => j.endsWith('@g.us') && accessCtl.isGroupActive(j));
+      await reply('📣 Cross-promoting ' + targets.length + ' group(s) — each invite goes out as name + blank line + link so WhatsApp shows the icon card...');
+      let totalN = 0;
+      for (const tgt of targets){
+        try { totalN += await promoteAllGroups(tgt); } catch(e){}
+        await sleepMs(2000);
+      }
+      await reply('Done — ' + totalN + ' invite card(s) sent across ' + targets.length + ' group(s).');
+      break;
+    }
     case 'count': await reply('Groups: '+joinedGroups.size+'\nDMs: '+activeDMs.size+'\nPool: '+dmPool.size+'\nQueue: '+joinQueue.length+'\nPending: '+pendingRequests.size+'\nMain: '+(mainGroupJid||'NOT SET')+'\nAI: '+(activeProvider||'NONE')); break;
     case 'groups': {
       if (!joinedGroups.size){ await reply('No groups.'); return; }
@@ -9193,6 +9307,45 @@ function chatterMarkSent(chatJid){
   chatterLastByGroup.set(chatJid, Date.now());
   chatterCountHour++;
 }
+/* ═══ v94 AI BURST — the boss: "the AI responds by sending 5 fast
+ * messages, incrementing up to 10". One AI reply is split into short
+ * rapid-fire WhatsApp messages: a conversation starts at 5, every
+ * consecutive reply in the same chat adds one (max 10), 30 min idle
+ * resets to 5. ═══ */
+const burstState = new Map();               /* chatJid -> { n, lastAt } */
+function nextBurstCount(chatJid){
+  const now = Date.now();
+  const s = burstState.get(chatJid);
+  const n = (!s || (now - s.lastAt) > 30 * 60 * 1000) ? 5 : Math.min(10, s.n + 1);
+  burstState.set(chatJid, { n, lastAt: now });
+  if (burstState.size > 400) burstState.delete(burstState.keys().next().value);
+  return n;
+}
+function splitBurst(text, n){
+  const chunks = [];
+  const parts = String(text).split(/\n+/).map(s => s.trim()).filter(Boolean);
+  for (const p of parts){
+    if (!chunks.length){ chunks.push(p); continue; }
+    if (chunks.length >= n){ chunks[chunks.length - 1] += ' ' + p; continue; }
+    const sents = p.split(/(?<=[.!?…])\s+/).map(s => s.trim()).filter(Boolean);
+    if (sents.length > 1 && (chunks.length + sents.length) <= n + 2) chunks.push.apply(chunks, sents);
+    else chunks.push(p);
+  }
+  if (chunks.length <= 1){
+    const words = String(text).split(/\s+/);
+    const per = Math.max(3, Math.ceil(words.length / Math.max(2, n)));
+    for (let i = 0; i < words.length; i += per) chunks.push(words.slice(i, i + per).join(' '));
+  }
+  return chunks.filter(Boolean).slice(0, n);
+}
+async function sendBurst(chatJid, text, taskType){
+  const n = nextBurstCount(chatJid);
+  const chunks = splitBurst(text, n);
+  for (const c of chunks){
+    try { await sendBuffer(chatJid, { text: c }, 2, 'fast', taskType, false); } catch(_e){}
+    await sleepMs(700 + Math.floor(Math.random() * 900));   /* fast, still human-ish */
+  }
+}
 function groupChatterSys(){
   /* v94.3 — the boss: "only responds in the language or languages spoken in
    * the group, after 5 to 10 messages refreshers does the same, not to start
@@ -9477,7 +9630,10 @@ async function handleGroupPickReply(text, adminJid){
  * sending 5 last messages to the bot incrementing the messages up to 10".
  * One shared helper for BOTH admin and non-admin group messages. */
 async function sendGroupChatterReply(chatJid, opts){
-  if (!chatterAllowed(chatJid)) return false;
+  /* v94: a MENTION bypasses the chatter cooldown — the boss: "any message
+   * when the username is mentioned the bot is supposed to reply" */
+  const mentioned = !!(opts && opts.mentioned);
+  if (!mentioned && !chatterAllowed(chatJid)) return false;
   opts = opts || {};
   try {
     const recent = (opts.recent && opts.recent.length)
@@ -9488,12 +9644,14 @@ async function sendGroupChatterReply(chatJid, opts){
                  'Recent messages (latest last, ' + (opts.recent ? opts.recent.length : 0) + '):\n' + recent + '\n' +
                  'LATEST from ' + (opts.senderName || 'someone') + ': "' +
                  String(opts.gtext || '').replace(/\s+/g,' ').slice(0,200) + '"\n' +
+                 (mentioned ? 'The bot is mentioned/replied-to/named in the latest message — a reply is REQUIRED, never SKIP.\n' : '') +
                  'Reply now (or SKIP).';
     const reply = await askAI(ask, sys);
     if (reply && String(reply).trim() && String(reply).trim().toUpperCase() !== 'SKIP'){
       chatterMarkSent(chatJid);
-      await sendBuffer(chatJid, { text: String(reply).trim() }, 3, 'slow', 'group', true);
-      pushLog('info','chatter','AI chatter reply sent in ' + (opts.groupName || chatJid));
+      /* v94 AI BURST — 5 fast messages, incrementing up to 10 */
+      await sendBurst(chatJid, String(reply).trim(), 'group');
+      pushLog('info','chatter','AI burst reply sent in ' + (opts.groupName || chatJid));
       return true;
     }
   } catch(e){ pushLog('warn','chatter','group reply failed: ' + e.message); }
@@ -9518,18 +9676,28 @@ async function brainHandleGroup(chatJid, dec, opts){
     return false;
   }
 
-  /* the AI itself says silence — the #1 cure for unnecessary sends */
-  if (dec.action === 'ignore') return true;
+  /* the AI itself says silence — the #1 cure for unnecessary sends.
+   * v94 EXCEPT a mention/reply/bot-name: "any message when the username
+   * is mentioned the bot is supposed to reply" — an ignored mention
+   * still answers. */
+  if (dec.action === 'ignore'){
+    if (!(opts && opts.mentioned)) return true;
+    dec = { action: 'chat', confidence: 0.95 };
+  }
 
   /* ═══ v92.9.8 BOSS RULE: "chat" in an ACTIVATED group gets a real
    * reply (this used to be folded into silence). Everywhere else the
-   * bot stays quiet — non-activated groups, DMs, admin messages. ═══ */
+   * bot stays quiet — non-activated groups, DMs, admin messages.
+   * v94: every group is auto-activated now, and a MENTIONED reply
+   * bypasses the per-group cooldown + feature switch. ═══ */
   if (dec.action === 'chat'){
     /* v92.9.10: the boss allows AI chatter PER GROUP from the discovery
      * DM — features.ai defaults OFF for every group until approved. */
     const feats = (opts && opts.feats) || null;
-    if (!groupAiChat || !(opts && opts.activated)) return true;
-    if (feats && feats.ai === false && !(opts && opts.isAdmin)) return true;
+    if (!groupAiChat) return true;
+    if (!(opts && opts.activated) && !(opts && opts.mentioned)) return true;
+    if (feats && feats.ai === false && !(opts && opts.mentioned)) return true;
+    if (!chatterAllowed(chatJid) && !(opts && opts.mentioned)) return true;
     await sendGroupChatterReply(chatJid, opts);
     return true;
   }
@@ -10369,21 +10537,24 @@ async function handleMessage(msg){
     }
   }
 
-  /* ═══ AUTO-JOIN — v87: ADMIN ONLY, v93.3.0 ACTIVATION-GATED. The boss
-   * shares link(s) → they queue; the actual joining starts only when the
-   * join switch is ON (!join on / panel) and runs in batches of 5,
-   * random order, until all are done. ═══ */
-  if (text && isAdmin){
+  /* ═══ v94 AUTO-JOIN RECEIVED LINKS — the boss: "bot auto joins
+   * grouplinks received". ANY invite link in ANY chat is queued AND the
+   * join run STARTS BY ITSELF — 15-30s per link until all are done, no
+   * !join needed anymore. The admin still gets the queue note. ═══ */
+  if (text){
     const codes = extractInviteCodes(text);
     if (codes.length){
       let added = 0;
       for (const c of codes){ if (queueJoin(c, phone||pushName, chatType)) added++; }
       if (added){
-        const note = joinActive
-          ? 'Queued ' + added + ' — total ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' · batches of ' + JOIN_BATCH_SIZE + ' will start in their own time (join is ON)'
-          : 'Queued ' + added + ' — total ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' · join is OFF, send !join on to start the batches';
-        pushLog('info','join','admin queued ' + added + ' link(s) — ' + (joinActive ? 'gate ON, batches will run' : 'gate OFF, waiting for !join on'));
-        try { await sendBuffer(chatJid, { text: note }, 3, 'slow', 'admin', false); } catch(e){}
+        if (!joinActive){
+          setJoinActive(true, 'auto-link');
+          pushLog('success','join','auto-started the join run from a received link — 15-30s per link until all are done');
+        }
+        if (isAdmin){
+          const note = 'Queued ' + added + ' — total ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' · join run is ON — 15-30s per link until all are done';
+          try { await sendBuffer(chatJid, { text: note }, 3, 'slow', 'admin', false); } catch(e){}
+        }
       }
     }
   }
@@ -10716,9 +10887,13 @@ async function handleMessage(msg){
       }
       /* ═══ v71.5 AI BRAIN decides FIRST — regex chain stays as the
        * fallback for when the AI pool is down. The brain sees the
-       * last 6 group messages, so "that" and follow-ups make sense,
-       * and it stays silent on ordinary group chatter. ═══ */
-      if (brain.isEnabled() && !isAdmin){
+       * last 6 group messages, so "that" and follow-ups make sense.
+       * v94: THE BOSS — "make sure the bot responds to admin and all the
+       * group messages": admins go through the group brain too (their !
+       * commands already returned via serveUniversalCommand above), and a
+       * mention/reply/bot-name FORCES a reply — never silence. ═══ */
+      const botMentionedHere = isDirectedAtBot(msg, text);
+      if (brain.isEnabled()){
         /* v72.2: admins already went through brain ADMIN mode above —
          * running group mode for them too meant two AI calls per admin
          * text (and an admin-"ignore" could still become a group media
@@ -10735,12 +10910,14 @@ async function handleMessage(msg){
             groupName: getGroupName(chatJid) || 'main',
             recent: recentGroupLines(chatJid),  /* v94: last 5 growing to 10 */
             nsfwWindow: nsfwOpen,
+            mentioned: botMentionedHere,         /* v94: mention forces a reply */
             activated: !!groupOn          /* v92.9.8: boss-activated group? */
           });
           if (await brainHandleGroup(chatJid, dec, { isAdmin, nsfwWin: nsfwOpen, senderJid,
               activated: !!groupOn, recent: recentGroupLines(chatJid),
               senderName: pushName, groupName: getGroupName(chatJid) || 'main',
               gtext: gText,
+              mentioned: botMentionedHere,       /* v94: forced chat on mention */
               feats: accessCtl.getGroupFeatures(chatJid) })) return;
         } catch(e){ pushLog('warn','brain','group: ' + e.message); }
       }
@@ -11084,9 +11261,10 @@ async function connectBot(){
           } catch (e) { pushLog('warn','focus','GROUP 2FA invite resolve failed (retry on next intake sweep): ' + e.message); }
         }, 12000);
 
-        /* v92.9.29 DEPLOY SELF-TEST — active links + 5 site-pinned test
-         * images into the verified group, report to the admin. Once. */
-        setTimeout(function(){ armDeploySelfTest(); }, 20000);
+        /* v94: DEPLOY SELF-TEST REMOVED — the boss ordered ALL deploy tests
+         * and deploy messages gone (its test images + DEPLOY CHECK roster
+         * were landing in the group — "it sent status to the group, it's
+         * not supposed to do that"). Nothing deploy-related is sent anywhere. */
 
         /* v93.1 ADMIN TUTORIAL — how everything works + the function test,
          * straight to the admin's DM (outbound — DM blackout is inbound-only) */
@@ -11991,6 +12169,16 @@ async function serveUniversalCommand(chatJid, senderJid, text, isAdmin, mode){
     }
     if (isAdmin) return false;   /* DM — the full admin menu follows below */
     await sendBuffer(chatJid, { text: groupHelpLocalized(chatJid) }, 3, 'slow', mode, true);
+    return true;
+  }
+
+  /* ═══ v94 GAMES — .game / .truth / .dare / .spicy / .party / .q N
+   * Numbered bank + AI-invented games. Everyone in served chats. ═══ */
+  if (/^[.!](game|games|truth|dare|spicy|party|q)\b/i.test(t0)){
+    try {
+      const out = await gamesCtl.handleGamesCommand(chatJid, senderJid, t0, { isAdmin, mode });
+      if (out) await sendBuffer(chatJid, { text: out }, 2, 'fast', mode, true);
+    } catch(e){ try { pushLog('warn','games','cmd failed: ' + e.message); } catch(_e){} }
     return true;
   }
 

@@ -7206,10 +7206,30 @@ const CASUAL_ALIASES = [
   { re:/^nsfw\.gif\s+(.*)$/i,                                       to:'nsfw.gif $1' },
   { re:/^[.!]?play\s+(.*)$/i,                                       to:'play $1' }
 ];
+/* v93.5.0 BOSS CHANNEL GREETING — the one plain-language DM answer for
+ * the boss ("Hi", "you there"…). Deterministic, no AI persona — the
+ * study-buddy-removed rule stands; this just proves the channel is alive. */
+const BOSS_GREETING =
+  '👂 Boss channel OPEN — I read your DMs again (v93.5.0).\n' +
+  '• .help — full command list\n' +
+  '• !status · !groups · !logs · !summary\n' +
+  '• .play <song> · paste any group link to queue it\n' +
+  'Group commands live in the main group as before.';
 function parseCasualAdmin(text){
   if (!text) return null;
   const t = String(text).trim();
   if (t.startsWith('!')) return t;                    // explicit command
+  /* v93.5.0 DOT COMMANDS — the tutorial card advertises ".help" but this
+   * parser only knew "!help": the boss's .help died as noise in every
+   * chat, DM and group alike. ONE leading dot now maps onto the same
+   * command. Commands with their own dot-form chains downstream
+   * (member tools, short media) are NOT mapped — their semantics
+   * (activation, radar-first, free-API) must stay intact. */
+  if (/^[.][a-z]/i.test(t)){
+    const stripped = '!' + t.slice(1);
+    if (/^!(search|find|links|grouplinks|weather|crypto|song|news|dog|wiki|play|nsfw\.(play|see|gif|video))(\s|$)/i.test(stripped)) return null;
+    return stripped;
+  }
   if (!t || t.length > 120 || t.includes('\n')) return null; // long text = chat
   for (const a of CASUAL_ALIASES){
     const m = t.match(a.re);
@@ -9415,6 +9435,22 @@ async function handleMessage(msg){
    * what." Every private chat dies HERE, before the flood gate, before
    * any read receipt, any AI byte, any command. The bot only lives in
    * the searcher group. Env DM_BLACKOUT=0 restores old DM service. ═══ */
+  /* ═══ v93.5.0 BOSS DM CONTROL CHANNEL — the blackout ate the boss too.
+   * The panel filled with "Hi / .help → DM blackout" rows from the boss's
+   * own number and he read it as the bot being dead ("even as an admin
+   * its not working"). Rule now: the boss's OWN inbound DMs (his phone
+   * JID or his pinned LID — never the bot's own echo) pass the blackout
+   * into the admin dispatcher: commands AND a short greeting work in DM.
+   * Every stranger DM stays blackout-quiet, exactly as v92.9.8 ordered. ═══ */
+  const _bossDm = !chatJid.endsWith('@g.us') && !_lidGroupShaped
+               && !msg.key.fromMe && isAdminSender(msg, chatJid);
+  if (_bossDm){
+    traceInbound(chatJid, chatJid, 'pass:boss-dm', 'admin DM passes blackout (v93.5.0 boss channel)');
+    if (Date.now() - (global._bossDmNoteAt || 0) > 300000){
+      global._bossDmNoteAt = Date.now();
+      pushLog('success','access','BOSS DM passes blackout → admin dispatcher (v93.5.0 boss channel) → ' + chatJid.replace(/\d+/g,'***'));
+    }
+  }
   /* ═══ v93.4.5 LID-GROUP GUARD — the deaf-group blind spot ═══
    * WhatsApp is migrating groups to LID addressing. Baileys rc14 decodes
    * a group stanza sent as @lid as a plain 'chat' (DM) — remoteJid ends
@@ -9433,7 +9469,7 @@ async function handleMessage(msg){
         text:'🛡 Message arrived from an @lid chat WITH a participant (group-shaped) — passed DM blackout instead of being eaten. Chat: ' + chatJid.replace(/\d+/g,'***') });
     }
   }
-  if (DM_BLACKOUT && !chatJid.endsWith('@g.us') && !_lidGroupShaped){
+  if (DM_BLACKOUT && !chatJid.endsWith('@g.us') && !_lidGroupShaped && !_bossDm){
     if (Date.now() - (global._dmBlackoutNoteAt || 0) > 600000){
       global._dmBlackoutNoteAt = Date.now();
       pushLog('info', 'access', 'DM ignored (blackout — boss rule) → ' + chatJid.replace(/\d+/g, '***'));
@@ -9468,6 +9504,10 @@ async function handleMessage(msg){
         : _m?.locationMessage ? 'location' : _m?.liveLocationMessage ? 'live-location'
         : _m?.documentWithCaptionMessage ? 'document' : '';
       const _dmAdmin = isAdminSender(msg, _dmSender);
+      /* v93.5.0: the bot's OWN outgoing card loops back as a fromMe DM —
+       * it used to render with a fake "↳ DM blackout" line, which read as
+       * every bot message failing. Echo rows now say "out ✓". */
+      const _echo = !!msg.key.fromMe;
       /* v93.4.0 RADAR — the DM firehose feeds the search index even in
        * blackout: links, channels, wa.me and ad-shaped messages with the
        * sender's number are all harvested BEFORE the message dies. The
@@ -9475,9 +9515,11 @@ async function handleMessage(msg){
       try { if (_dmText) radar.harvest(chatJid, _dmSender, _dmText, { source: 'dm' }); } catch(_rE){}
       pushLiveMessage({ id:'dmin-'+Date.now(), ts:new Date().toISOString(), chatJid, chatType:'dm',
         senderJid: _dmSender, senderName: msg.pushName || 'unknown', phone: '***', lid: extractLid(msg, _dmSender) || '-',
-        text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ DM blackout — bot stays quiet by your rule (v92.9.8)',
-        mediaType: _dmMedia, isAdmin: _dmAdmin, dropped: 'dm-blackout' });
-      if (_dmAdmin && Date.now() - (global._dmAckAt || 0) > 60*60*1000){
+        text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ ' + (_echo
+          ? 'out ✓ — sent by the bot (echo row)'
+          : 'DM blackout — bot stays quiet by your rule (v92.9.8)'),
+        mediaType: _dmMedia, isAdmin: _dmAdmin, dropped: _echo ? 'echo' : 'dm-blackout' });
+      if (_dmAdmin && !_echo && Date.now() - (global._dmAckAt || 0) > 60*60*1000){
         global._dmAckAt = Date.now();
         sendBuffer(chatJid, { text: '📥 I hear you — your DM arrived. DMs stay blackout-quiet by your v92.9.8 rule (no AI, no commands here). Everything happens in the linked group and on the panel.' },
           3, 'slow', 'dmreply', true);
@@ -9523,8 +9565,12 @@ async function handleMessage(msg){
   }
   /* v92.9.16 FOCUS LOCK — non-whitelisted chats are dropped before ANY
    * processing (no AI, no media, no bytes). The invite code is resolved
-   * to the group JID on first sight and persisted for reboots. */
-  if (!focusLock.isAllowedJid(chatJid)){
+   * to the group JID on first sight and persisted for reboots.
+   * v93.5.0: the boss's DM NEVER dies here — with a cold lid→pn map at
+   * boot the resolver could miss; focus.js now pins his LID, and this
+   * pass-through is the safety net under it. */
+  const _dmBossPass = !chatJid.endsWith('@g.us') && !msg.key.fromMe && isAdminSender(msg, chatJid);
+  if (!_dmBossPass && !focusLock.isAllowedJid(chatJid)){
     /* v92.9.17: retry the invite resolve every 5 minutes — the old flag
      * was set BEFORE the attempt, so one hiccup locked the group out
      * until the next reboot. */
@@ -9995,12 +10041,28 @@ async function handleMessage(msg){
         }
         if (dec && dec.action === 'chat'){
           /* v70 rule stands: the AI never ambushes the boss — persona
-           * chat only when STUDY_BUDDY=true, otherwise silence. */
-          pushLog('info','brain','admin chat → silence (study buddy removed v92)');
+           * chat only when STUDY_BUDDY=true, otherwise silence.
+           * v93.5.0: a DM gets the boss-channel greeting instead of pure
+           * silence — "Hi" must never read as a dead bot again. */
+          pushLog('info','brain','admin chat → boss greeting (v93.5.0, study buddy stays removed)');
+          if (!isGroup && Date.now() - (global._bossGreetAt || 0) > 120000){
+            global._bossGreetAt = Date.now();
+            try { await adminReply(chatJid, BOSS_GREETING); } catch(e){}
+          }
           return;
         }
         /* ignore / no decision → fall through to the v70 silence */
       } catch(e){ pushLog('warn','brain','admin: ' + e.message); }
+    }
+    /* ═══ v93.5.0 BOSS CHANNEL GREETING — plain words from the boss in DM
+     * get ONE short deterministic answer (2min cap — never chatty), even
+     * when the brain is off or undecided. Media-shaped requests skip the
+     * greeting and keep their own chain. */
+    if (!isGroup && text && text.length <= 120 && !parseShortMediaCommand(text)
+        && !/\b(video|videos|pic|pics|photo|photos|gif|gifs|movie|film|music|song)\b/i.test(text)
+        && Date.now() - (global._bossGreetAt || 0) > 120000){
+      global._bossGreetAt = Date.now();
+      try { await adminReply(chatJid, BOSS_GREETING); } catch(e){}
     }
   }
 
@@ -10340,8 +10402,8 @@ async function handleMessage(msg){
        * Same pre-brain determinism as the short commands: the lookup runs,
        * the summary goes out, the brain never sees the message. NSFW text
        * is refused a lookup inside wikiAnswer's gate. ═══ */
-      if (/^!wiki\s+\S/i.test(text)){
-        const topic = text.replace(/^!wiki\s+/i, '').trim().slice(0, 150);
+      if (/^!wiki\s+\S/i.test(text) || /^[.]wiki\s+\S/i.test(text)){
+        const topic = text.replace(/^[.!]wiki\s+/i, '').trim().slice(0, 150);
         await sendBuffer(chatJid, { text: await (async () => {
           try { return (await wikiAnswer(topic, "en"))
                   || (await t2(chatJid, 'Nothing on Wikipedia for "' + topic + '"')); }
@@ -11133,6 +11195,7 @@ const moderation = require('./moderation');   /* v92.9.18: scam-link ban + group
 const monitor = require('./monitor');         /* v92.9.18: query/download/send audit trail */
 const observe = require('./observe');         /* v92.9.20: listen-only mode — capture chats, send nothing */            /* v92.9.16: ONLY admin + focus group — send kill-switch, per-user sessions */
 focusLock.setAdminJid(ADMIN_JID);
+focusLock.setAdminLids([...adminLids]);   /* v93.5.0 — pinned boss LIDs: the kill switch must ALWAYS allow the boss's own @lid chat */
 /* v92.9.28: the focus lock resolves @lid DMs via the harvested group
  * participant pairs — ONLY the admin's lid passes, everyone else is
  * refused (fail-closed). Map is persisted and refreshed every registry
@@ -11590,7 +11653,7 @@ async function serveUniversalCommand(chatJid, senderJid, text, isAdmin, mode){
    * inactive group opens right here (only he can flip it — members in
    * an inactive group were already silenced above). In DMs the admin
    * still gets the full admin menu (return false → admin dispatch). */
-  if (/^!(help|menu|start)\b/i.test(t0)){
+  if (/^[.!](help|menu|start)\b/i.test(t0)){
     if (mode === 'group'){
       if (isAdmin && !accessCtl.isGroupActive(chatJid)){
         accessCtl.addGroup(chatJid);

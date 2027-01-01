@@ -36,6 +36,17 @@ const FOCUS_INVITE = (process.env.FOCUS_GROUP_INVITE || 'HGW3IdVbDJyImOgp1BFqT7'
 
 let adminJid = '';                       /* set at boot from server config */
 let focusJids = new Set();               /* resolved group JID(s) */
+/* v93.5.0 — the boss's LID(s), pinned from server config (HARDCODED_ADMIN_LIDS
+ * + admin_lids.json). A 1:1 chat arriving as bare '@lid' is allowed when its
+ * base is HERE — no resolver guesswork, fail-closed for everyone else. */
+const adminLidSet = new Set();
+function setAdminLids(list){
+  if (!Array.isArray(list)) return;
+  for (const l of list){
+    const b = String(l || '').split('@')[0].split(':')[0];
+    if (/^\d+$/.test(b)) adminLidSet.add(b);
+  }
+}
 try {
   const j = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
   if (j && j.jid) focusJids.add(j.jid);
@@ -117,7 +128,11 @@ function verifyAdmin2FA(jid){
     if ((base + '@s.whatsapp.net') === adminJid) factors.push('phone-jid');
     return { ok: factors.length === 2, factors };
   }
-  if (dom === 'lid.whatsapp.net'){
+  /* v93.5.0: accept bare '@lid' too (Baileys rc14 form) — the old compare
+   * made every admin LID DM log "failed 2FA — restricted". A LID pinned in
+   * the admin LID set passes BOTH factors by construction. */
+  if (dom === 'lid' || dom === 'lid.whatsapp.net'){
+    if (adminLidSet.has(base)) { factors.push('admin-lid-pinned', 'lid-domain'); return { ok: true, factors }; }
     /* Factor 1: LID resolves to the admin's NUMBER. Factor 2: the
      * resolved number reconstructs the exact admin JID. */
     const pn = (lidResolver && lidResolver(base)) || null;
@@ -138,7 +153,15 @@ function isAllowedJid(jid){
   const dom = at > -1 ? jid.slice(at + 1) : '';
   const base = jid.split('@')[0].split(':')[0];
   if (dom === 's.whatsapp.net' && adminJid && (base + '@s.whatsapp.net') === adminJid) return true;
-  if (dom === 'lid.whatsapp.net'){
+  /* v93.5.0 ROOT-CAUSE FIX — Baileys 7.0.0-rc14 delivers 1:1 chats as bare
+   * '@lid', NOT '@lid.whatsapp.net'. The old string compare never matched,
+   * so this kill switch refused EVERY send to the boss's own LID chat —
+   * receipts, replies, everything — while the log claimed the receipt was
+   * sent (the boss saw the log line but WhatsApp had nothing). Accept both
+   * spellings: the pinned admin LID set, else the harvested lid→pn map.
+   * Fail-closed: anything unresolved is still refused. */
+  if (dom === 'lid' || dom === 'lid.whatsapp.net'){
+    if (adminLidSet.has(base)) return true;                     /* pinned boss LID */
     const pnBase  = (lidResolver && lidResolver(base)) || null;
     return !!(pnBase && adminJid && (String(pnBase) + '@s.whatsapp.net') === adminJid);
   }
@@ -190,4 +213,4 @@ function detectSpec(text){
 const PREVIEW_RE = /^(preview|previews|show me|tarisa|پیش نمایش|vista previa|aperçu|превью|預覽|pratinjau|অাগের)\s*$/i;
 function isPreviewRequest(text){ return PREVIEW_RE.test(String(text || '').trim()); }
 
-module.exports = { setAdminJid, setLidResolver, addFocusJid, resolveInviteCode, verifyGroupLink, isGroupLinkVerified, verifyAdmin2FA, isAllowedJid, noteRequester, peekRequester, rememberUserSession, getUserSession, adoptUserSession, capVideoCount, detectSpec, isPreviewRequest, _state: () => ({ adminJid, focusJids: [...focusJids], linkVerified, lastGroupVerifyAt }) };
+module.exports = { setAdminJid, setAdminLids, setLidResolver, addFocusJid, resolveInviteCode, verifyGroupLink, isGroupLinkVerified, verifyAdmin2FA, isAllowedJid, noteRequester, peekRequester, rememberUserSession, getUserSession, adoptUserSession, capVideoCount, detectSpec, isPreviewRequest, _state: () => ({ adminJid, focusJids: [...focusJids], linkVerified, lastGroupVerifyAt, adminLids: [...adminLidSet] }) };

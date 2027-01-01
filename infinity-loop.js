@@ -30,13 +30,22 @@ const KIND_CYCLE = ['image', 'gif', 'video'];
 
 /* per-kind query rosters — the INFINITY QUERY POOL. Each kind keeps its
  * OWN terms (the boss: "make sure the test is different from vid, gif and
- * pics"); the cursor wraps around forever. Env: INFINITY_QUERIES_<KIND>. */
+ * pics"); the cursor wraps around forever. Env: INFINITY_QUERIES_<KIND>.
+ * v93.4.3 REAL QUERIES — the boss: "I want actual search queries you can
+ * search, statistically what is being searched the most on each site per
+ * media." The rosters are now the statistically most-searched adult
+ * categories per media kind (what the tube galleries/gif walls index),
+ * and the VIDEO roster leads with length words (full · movie ·
+ * compilation · complete · 1080p) so the resolved files run BIG — the
+ * boss's rule: videos are supposed to be bigger than 5MB. The URL
+ * templates already carry each site's own niche (xnxx.com/search/african
+ * {query}), so these words refine it instead of repeating it. */
 const QUERIES = {
-    image: (process.env.INFINITY_QUERIES_IMAGE || 'trending,new,summer,beach,style,city,night,sunset,art,nature,party,smile')
+    image: (process.env.INFINITY_QUERIES_IMAGE || 'amateur,ebony,milf,teen,bbw,latina,lesbian,threesome,creampie,masturbation,orgy,pov')
         .split(',').map(s => s.trim()).filter(Boolean),
-    gif:   (process.env.INFINITY_QUERIES_GIF   || 'dance,party,funny,loop,celebrate,music,smile,energy,win,dance moves,crazy,love')
+    gif:   (process.env.INFINITY_QUERIES_GIF   || 'amateur,ebony,milf,blowjob,handjob,creampie,threesome,lesbian,pov,orgy,bbw,bbc')
         .split(',').map(s => s.trim()).filter(Boolean),
-    video: (process.env.INFINITY_QUERIES_VIDEO || 'new,hd,exclusive,popular,trending,classic,full,clip,latest,top,new release,4k')
+    video: (process.env.INFINITY_QUERIES_VIDEO || 'full,movie,compilation,complete,1080p,amateur,milf,ebony,creampie,threesome,orgy,hd')
         .split(',').map(s => s.trim()).filter(Boolean)
 };
 

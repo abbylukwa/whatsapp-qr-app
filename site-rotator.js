@@ -195,8 +195,11 @@ async function tick(){
     try { await runWave(); } catch (e) { if (deps) deps.log('error', 'rotator', 'wave: ' + e.message); }
 }
 
-/* ── generic query the scheduler uses for drops (safe, no explicit terms) ── */
-const ROTATION_QUERIES = (process.env.ROTATION_QUERIES || 'trending,featured,new,top,hd')
+/* ── generic query the scheduler uses for drops ──
+ * v93.4.3 REAL QUERIES (the boss): statistically most-searched terms on
+ * the slot sites, length words first so video waves resolve BIG files
+ * (>5MB rule). Rides on top of each site's own niche URL. */
+const ROTATION_QUERIES = (process.env.ROTATION_QUERIES || 'hd,full,amateur,compilation,top')
     .split(',').map(s => s.trim()).filter(Boolean);
 
 function init(d){

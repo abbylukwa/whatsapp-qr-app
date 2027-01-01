@@ -1,29 +1,22 @@
 {
  "sites": [
   {
-   "name": "global-xvideos-gifs",
+   "name": "global-xvideos-images",
    "url": "https://www.xvideos.com/?k={query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "global"
   },
   {
-   "name": "global-xnxx-gifs",
+   "name": "global-xnxx-images",
    "url": "https://www.xnxx.com/search/{query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "global"
   },
   {
    "name": "global-eporner-gifs",
    "url": "https://www.eporner.com/search/{query} gif/",
-   "kind": "gifs",
-   "nsfw": true,
-   "category": "global"
-  },
-  {
-   "name": "global-sexcom-gifs (substitute)",
-   "url": "https://www.xvideos.com/?k={query} gif",
    "kind": "gifs",
    "nsfw": true,
    "category": "global"
@@ -99,9 +92,9 @@
    "category": "persian"
   },
   {
-   "name": "persian-gif-xnxx-gifs",
+   "name": "persian-gif-xnxx-images",
    "url": "https://www.xnxx.com/search/persian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "persian"
   },
@@ -246,9 +239,9 @@
    "category": "southafrica"
   },
   {
-   "name": "southafrica-gif-xvideos-gifs",
+   "name": "southafrica-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=south african {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "southafrica"
   },
@@ -330,9 +323,9 @@
    "category": "africa"
   },
   {
-   "name": "africa-gif-xvideos-gifs",
+   "name": "africa-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=african {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "africa"
   },
@@ -414,9 +407,9 @@
    "category": "german"
   },
   {
-   "name": "german-gif-xvideos-gifs",
+   "name": "german-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=german {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "german"
   },
@@ -491,9 +484,9 @@
    "category": "french"
   },
   {
-   "name": "french-gif-xvideos-gifs",
+   "name": "french-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=french {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "french"
   },
@@ -575,9 +568,9 @@
    "category": "italian"
   },
   {
-   "name": "italian-gif-xvideos-gifs",
+   "name": "italian-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=italian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "italian"
   },
@@ -659,9 +652,9 @@
    "category": "spanish"
   },
   {
-   "name": "spanish-gif-xvideos-gifs",
+   "name": "spanish-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=spanish {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "spanish"
   },
@@ -736,9 +729,9 @@
    "category": "russian"
   },
   {
-   "name": "russian-gif-xvideos-gifs",
+   "name": "russian-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=russian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "russian"
   },
@@ -820,9 +813,9 @@
    "category": "turkish"
   },
   {
-   "name": "turkish-gif-xvideos-gifs",
+   "name": "turkish-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=turkish {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "turkish"
   },
@@ -890,9 +883,9 @@
    "category": "japanese"
   },
   {
-   "name": "japanese-gif-xnxx-gifs",
+   "name": "japanese-gif-xnxx-images",
    "url": "https://www.xnxx.com/search/japanese {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "japanese"
   },
@@ -974,9 +967,9 @@
    "category": "indian"
   },
   {
-   "name": "indian-gif-xvideos-gifs",
+   "name": "indian-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=indian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "indian"
   },
@@ -1058,9 +1051,9 @@
    "category": "latina"
   },
   {
-   "name": "latina-gif-xvideos-gifs",
+   "name": "latina-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=latina {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "latina"
   },
@@ -1107,30 +1100,30 @@
    "category": "zimbabwe"
   },
   {
-   "name": "zw-gif-xnxx-gifs",
+   "name": "zw-gif-xnxx-images",
    "url": "https://www.xnxx.com/search/zimbabwe {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "zimbabwe"
   },
   {
-   "name": "zw-gif-xvideos-gifs",
+   "name": "zw-gif-xvideos-images",
    "url": "https://www.xvideos.com/?k=mzansi {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "zimbabwe"
   },
   {
-   "name": "southafrica-gif2-xnxx-gifs",
+   "name": "southafrica-gif2-xnxx-images",
    "url": "https://www.xnxx.com/search/south african {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "southafrica"
   },
   {
-   "name": "persian-gif2-xnxx-gifs",
+   "name": "persian-gif2-xnxx-images",
    "url": "https://www.xnxx.com/search/iranian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "persian"
   },
@@ -1142,9 +1135,9 @@
    "category": "indian"
   },
   {
-   "name": "indian-gif2-xnxx-gifs",
+   "name": "indian-gif2-xnxx-images",
    "url": "https://www.xnxx.com/search/indian {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "indian"
   },
@@ -1156,9 +1149,9 @@
    "category": "africa"
   },
   {
-   "name": "africa-gif2-xnxx-gifs",
+   "name": "africa-gif2-xnxx-images",
    "url": "https://www.xnxx.com/search/african {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "africa"
   },
@@ -1170,9 +1163,9 @@
    "category": "africa"
   },
   {
-   "name": "euro-gif2-xnxx-gifs",
+   "name": "euro-gif2-xnxx-images",
    "url": "https://www.xnxx.com/search/european {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "euro"
   },
@@ -1184,23 +1177,16 @@
    "category": "euro"
   },
   {
-   "name": "zimbabwe-xvideos-gifs",
+   "name": "zimbabwe-xvideos-images",
    "url": "https://www.xvideos.com/?k=zimbabwe {query} gif",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "zimbabwe"
   },
   {
-   "name": "zimbabwe-eporner-gifs",
-   "url": "https://www.eporner.com/search/zimbabwe {query} gif/",
-   "kind": "gifs",
-   "nsfw": true,
-   "category": "zimbabwe"
-  },
-  {
-   "name": "zimbabwe-mzansipornvideos-gifs",
+   "name": "zimbabwe-mzansipornvideos-images",
    "url": "https://mzansipornvideos.com/search?q={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "zimbabwe"
   },
@@ -1226,9 +1212,9 @@
    "category": "southafrica"
   },
   {
-   "name": "southafrica-ekasiwap-gifs",
+   "name": "southafrica-ekasiwap-images",
    "url": "https://ekasiwap.com/?search={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "southafrica"
   },
@@ -1275,9 +1261,9 @@
    "category": "arab"
   },
   {
-   "name": "arab-arabx-gifs",
+   "name": "arab-arabx-images",
    "url": "https://arabx.cam/search?q={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "arab"
   },
@@ -1289,7 +1275,7 @@
    "category": "arab"
   },
   {
-   "name": "arab-sexalarab-images",
+   "name": "arab-sexalarab-images-2",
    "url": "https://sexalarab.net/search?q={query}",
    "kind": "images",
    "nsfw": true,
@@ -1422,9 +1408,9 @@
    "category": "german"
   },
   {
-   "name": "german-xgroovy-gifs",
+   "name": "german-xgroovy-images",
    "url": "https://xgroovy.com/search?q={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "german"
   },
@@ -1450,9 +1436,9 @@
    "category": "german"
   },
   {
-   "name": "french-leakimedia-gifs",
+   "name": "french-leakimedia-images",
    "url": "https://leakimedia.com/search?q={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "french"
   },
@@ -1464,9 +1450,9 @@
    "category": "french"
   },
   {
-   "name": "french-mym-gifs",
+   "name": "french-mym-images",
    "url": "https://mym.fans/?search={query}",
-   "kind": "gifs",
+   "kind": "images",
    "nsfw": true,
    "category": "french"
   },
@@ -1602,6 +1588,405 @@
    "kind": "images",
    "nsfw": true,
    "category": "euro"
+  },
+  {
+   "name": "PornHub GIFs (HD)",
+   "url": "https://www.pornhub.com/gifs/search?search={query}",
+   "kind": "gifs",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "DarkNaija Nude Pictures (HD)",
+   "url": "https://darknaija.com/category/nude-pictures/",
+   "kind": "images",
+   "nsfw": true,
+   "category": "africa"
+  },
+  {
+   "name": "EroProfile (HD Images)",
+   "url": "https://www.eroprofile.com/search/photos?search={query}",
+   "kind": "images",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "RedGIFs (HD Loops)",
+   "url": "https://www.redgifs.com/browse?search_text={query}",
+   "kind": "images",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "Giphy Adult (Loops)",
+   "url": "https://giphy.com/search/{query}",
+   "kind": "gifs",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "SexGifs (HD Loops)",
+   "url": "https://sexgifs.com/?s={query}",
+   "kind": "images",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "XHamster Pics (HD)",
+   "url": "https://xhamster.com/photos/search/{query}",
+   "kind": "images",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "MzansiPorn co.za (HD Images)",
+   "url": "https://mzansiporn.co.za/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "AfroPornLeaks (HD Images)",
+   "url": "https://afropornleaks.com/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "africa"
+  },
+  {
+   "name": "EPorner GIFs",
+   "url": "https://www.eporner.com/cat/gifs/",
+   "kind": "gifs",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "NaijaTape Africa",
+   "url": "https://naijatape.com/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "africa"
+  },
+  {
+   "name": "NaijaXxx Africa",
+   "url": "https://naijaxx.com/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "africa"
+  },
+  {
+   "name": "MzansiFun SA",
+   "url": "https://mzansifun.com/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SATube co.za SA",
+   "url": "https://satube.co.za/?s={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "XHamster Arabic",
+   "url": "https://ar.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "arab"
+  },
+  {
+   "name": "XHamster Deutsch",
+   "url": "https://de.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "german"
+  },
+  {
+   "name": "XHamster Francais",
+   "url": "https://fr.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "french"
+  },
+  {
+   "name": "XHamster Italiano",
+   "url": "https://it.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "italian"
+  },
+  {
+   "name": "XHamster Espanol",
+   "url": "https://es.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "spanish"
+  },
+  {
+   "name": "XHamster Portugues",
+   "url": "https://pt.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "XHamster Russian",
+   "url": "https://ru.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "russian"
+  },
+  {
+   "name": "PornHub Arabic",
+   "url": "https://ar.pornhub.com/video/search?search={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "arab"
+  },
+  {
+   "name": "ThisVid Europe",
+   "url": "https://thisvid.com/search/?q={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "euro"
+  },
+  {
+   "name": "Porngo Europe",
+   "url": "https://porngo.com/search/{query}/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "euro"
+  },
+  {
+   "name": "Shooshtime",
+   "url": "https://www.shooshtime.com/search/?q={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "xvideos HD",
+   "url": "https://www.xvideos.com/?k={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "EPorner HD",
+   "url": "https://www.eporner.com/search/{query}/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "XNXX HD",
+   "url": "https://www.xnxx.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "HD21 HD",
+   "url": "https://hd21.com/search/{query}/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "PornTN HD",
+   "url": "https://www.porntn.com/search/{query}/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "RedTube HD",
+   "url": "https://www.redtube.com/?search={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "TNAFlix HD",
+   "url": "https://www.tnaflix.com/search.php?what={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "DrTuber HD",
+   "url": "https://www.drtuber.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "Beeg HD",
+   "url": "https://beeg.com/search?query={query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "HDPornPics HD",
+   "url": "https://hdpornpics.xxx/search/{query}/",
+   "kind": "images",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "SA Videos - EPorner",
+   "url": "https://www.eporner.com/cat/south-african/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SA Videos - XNXX",
+   "url": "https://www.xnxx.com/search/south+african",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SA Search - EPorner",
+   "url": "https://www.eporner.com/search/south+african/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "Mzansi - XNXX",
+   "url": "https://www.xnxx.com/search/mzansi",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "Mzansi Search - EPorner",
+   "url": "https://www.eporner.com/search/mzansi/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SA Query - XHamster",
+   "url": "https://xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SA Teen - XNXX",
+   "url": "https://www.xnxx.com/search/south+african+teen",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SpankBang SA (ladder)",
+   "url": "https://spankbang.com/s/south+african/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "SA Pics - HDPornPics",
+   "url": "https://hdpornpics.xxx/search/south+african/",
+   "kind": "images",
+   "nsfw": true,
+   "category": "southafrica"
+  },
+  {
+   "name": "Naija - XNXX",
+   "url": "https://www.xnxx.com/search/nigerian",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "africa"
+  },
+  {
+   "name": "Kenya - EPorner",
+   "url": "https://www.eporner.com/cat/kenyan/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "Deutsch - XNXX",
+   "url": "https://www.xnxx.com/search/deutsche",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "german"
+  },
+  {
+   "name": "Fran\u00e7ais - XNXX",
+   "url": "https://www.xnxx.com/search/francais",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "Arab - XNXX",
+   "url": "https://www.xnxx.com/search/arab",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "arab"
+  },
+  {
+   "name": "Arab Search - EPorner",
+   "url": "https://www.eporner.com/search/arab/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "arab"
+  },
+  {
+   "name": "Arab Pics - HDPornPics",
+   "url": "https://hdpornpics.xxx/search/arab/",
+   "kind": "images",
+   "nsfw": true,
+   "category": "arab"
+  },
+  {
+   "name": "\u65e5\u672c - xHamster",
+   "url": "https://jp.xhamster.com/search/{query}",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "japanese"
+  },
+  {
+   "name": "Korean - XNXX",
+   "url": "https://www.xnxx.com/search/korean",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
+  },
+  {
+   "name": "Indian - XNXX",
+   "url": "https://www.xnxx.com/search/indian",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "indian"
+  },
+  {
+   "name": "Jav Search - EPorner",
+   "url": "https://www.eporner.com/search/jav/",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "japanese"
+  },
+  {
+   "name": "Indian Pics - HDPornPics",
+   "url": "https://hdpornpics.xxx/search/indian/",
+   "kind": "images",
+   "nsfw": true,
+   "category": "indian"
+  },
+  {
+   "name": "Afghan Pics - XHamster",
+   "url": "https://xhamster.com/search/afghan",
+   "kind": "videos",
+   "nsfw": true,
+   "category": "global"
   }
  ],
  "categoryShares": {

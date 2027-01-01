@@ -1,11 +1,7 @@
 {
   "firstRunAt": 1793047134771,
   "day": "2026-12-22",
-  "dailyRecipients": {
-    "120000000000001@g.us": 1
-  },
+  "dailyRecipients": {},
   "dailyJoins": 0,
-  "recipientLastSent": {
-    "120000000000001@g.us": 1797976395399
-  }
+  "recipientLastSent": {}
 }

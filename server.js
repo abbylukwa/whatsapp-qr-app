@@ -8461,6 +8461,44 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       }
       break;
     }
+    case 'rotator': {
+      /* v93.4.1 — promised by the rotator module header since v93.0, never
+       * wired. Same shape as !infinity: on | off | status. */
+      const arg = (text.trim().split(/\s+/)[1] || '').toLowerCase();
+      if (arg === 'on' || arg === 'off'){
+        const now = siteRotator.setEnabled(arg === 'on');
+        pushLog('info', 'rotator', 'boss set ' + (now ? 'ON' : 'OFF') + ' via !rotator');
+        await reply(now ? '🖼 Site-rotator ON — hourly waves: your sites alternate halves, albums up to 12 photos 8-15s apart.'
+                        : '🖼 Site-rotator OFF — no more hourly waves.');
+      } else {
+        const s = siteRotator.status();
+        const lw = s.lastWave;
+        await reply('🖼 SITE-ROTATOR — ' + (s.enabled ? 'ON' : 'OFF') + '\n'
+          + 'Waves: ' + s.waves + ' · sent ' + s.sent + ' · failed ' + s.failed + '\n'
+          + 'Album: up to ' + s.albumMax + ' photos ' + s.gapSec + 's apart · wave cap ' + s.waveMax + ' items/hour\n'
+          + 'Roster: ' + s.roster + ' site(s)' + (s.filter.length ? ' (filtered: ' + s.filter.join(',') + ')' : '') + '\n'
+          + 'Last wave: ' + (lw ? (lw.sent + ' sent / ' + lw.failed + ' failed across ' + lw.sites + ' site(s)' + (lw.query ? ' · query "' + lw.query + '"' : '')) : 'none yet'));
+      }
+      break;
+    }
+    case 'musicdrops': {
+      /* v93.4.1 — boss order: auto music removed by default; on-demand
+       * .play untouched. Toggle kept in case he ever wants it back. */
+      const arg = (text.trim().split(/\s+/)[1] || '').toLowerCase();
+      if (arg === 'on' || arg === 'off'){
+        const now = musicDrops.setEnabled(arg === 'on');
+        pushLog('info', 'musicdrops', 'boss set ' + (now ? 'ON' : 'OFF') + ' via !musicdrops');
+        await reply(now ? '🎵 Music auto-drops ON — up to ' + '3/day, new releases only (Audius).'
+                        : '🎵 Music auto-drops OFF (v93.4.1 default — boss order). On-demand .play still works for everyone.');
+      } else {
+        const s = musicDrops.status();
+        await reply('🎵 MUSIC DROPS — ' + (s.enabled ? 'ON' : 'OFF (v93.4.1 boss order: no auto music)') + '\n'
+          + 'Dropped: ' + (s.totalDrops || 0) + ' · silent-skipped (no new release): ' + (s.skippedNoNew || 0) + '\n'
+          + 'Today\'s random check hours: ' + (s.dropHours || []).map(h => String(h).padStart(2, '0') + ':00').join(', ') + '\n'
+          + 'On-demand music (.play) is separate and always on.');
+      }
+      break;
+    }
     case 'monitor': {
       /* v92.9.18: today's audit trail — queries, downloads, sends, mods */
       await reply(monitor.summary());
@@ -11841,6 +11879,25 @@ button:hover{background:#30363d}button.primary{background:#238636;color:#fff}but
 </div>
 <div id="radarOut" style="margin-top:6px;font-size:11px;white-space:pre-wrap;max-height:260px;overflow:auto"></div>
 </div>
+<div class="card"><h2>🎛️ Engines — Activation <span id="engBadge" style="font-size:10px;padding:2px 8px;border-radius:10px;background:#30363d;color:#8b949e">?</span></h2>
+<div style="font-size:11px;color:#8b949e;line-height:1.5;margin-bottom:6px">Every button click writes its own log line (tag <b>engines</b>) in Unified Logs — activation, deactivation and failures. Joins have their own card above.</div>
+<div class="row"><span>♾ Infinity loop</span><span class="val" id="engInf" style="font-size:11px">-</span></div>
+<div class="row"><span>🖼 Site-rotator</span><span class="val" id="engRot" style="font-size:11px">-</span></div>
+<div class="row"><span>🎵 Music drops</span><span class="val" id="engMus" style="font-size:11px">-</span></div>
+<div class="row"><span>📡 Radar</span><span class="val" id="engRad" style="font-size:11px">-</span></div>
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+<button class="primary" onclick="engSet('infinity',true)">♾ Infinity ON</button>
+<button class="danger" onclick="engSet('infinity',false)">♾ OFF</button>
+<button class="primary" onclick="engSet('rotator',true)">🖼 Rotator ON</button>
+<button class="danger" onclick="engSet('rotator',false)">🖼 OFF</button>
+<button class="primary" onclick="engSet('musicdrops',true)">🎵 Music ON</button>
+<button class="danger" onclick="engSet('musicdrops',false)">🎵 OFF</button>
+<button class="primary" onclick="engSet('radar',true)">📡 Radar ON</button>
+<button class="danger" onclick="engSet('radar',false)">📡 OFF</button>
+<button onclick="loadEngines()">🔄 Refresh</button>
+</div>
+<div id="engOut" style="margin-top:6px;font-size:11px;color:#c9d1d9;white-space:pre-wrap;max-height:200px;overflow:auto"></div>
+</div>
 <div class="card"><h2>AI Pool</h2><div id="aiList" style="font-size:12px;line-height:1.7"></div>
 <div style="margin-top:8px"><button onclick="testAI()">Test AI Pool</button><span style="font-size:10px;color:#8b949e;margin-left:8px">tasks round-robin across every healthy API</span></div></div>
 
@@ -12340,7 +12397,23 @@ async function radarGo(){try{var q=$('radarQ').value.trim();if(!q){$('radarOut')
 $('radarOut').textContent='searching…';var r=await api('radar?q='+encodeURIComponent(q));
 $('radarOut').textContent=(r&&r.ok&&r.result)?r.result.text:'error: '+((r&&r.error)||'?');}catch(e){$('radarOut').textContent='error: '+e.message;}}
 async function radarToggleMask(){try{var r=await api('radar','POST',{mask:!radarMaskOn});if(r&&r.ok)radarMaskOn=!!(r.status&&r.status.mask);$('radarMaskState').textContent=radarMaskOn?'ON':'OFF';loadRadar();}catch(e){}}
-refresh();logs();msgs();loadSessionBackup();loadMediaCache();loadJoinState();loadRadar();setInterval(refresh,5000);setInterval(loadJoinState,15000);setInterval(loadRadar,15000);
+/* v93.4.1 ENGINE ACTIVATION BUTTONS — every click shows its own result +
+ * error here AND writes a per-button log line (tag: engines). */
+async function loadEngines(){try{var r=await api('engines');if(!r||!r.ok)return;var e=r.engines||{};
+function line(x,fmt){return x?(x.error?('⚠️ '+x.error):fmt(x)):'?';}
+$('engInf').textContent=line(e.infinity,function(s){return (s.enabled?'ON':'OFF')+' · '+s.totalDrops+' drops · last: '+(s.lastDrop?(s.lastDrop.kind+' "'+s.lastDrop.query+'" → '+s.lastDrop.sent+' item(s)'):'none');});
+$('engRot').textContent=line(e.rotator,function(s){return (s.enabled?'ON':'OFF')+' · '+s.waves+' waves · '+s.sent+' sent/'+s.failed+' failed · roster '+s.roster;});
+$('engMus').textContent=line(e.musicdrops,function(s){return (s.enabled?'ON':'OFF (default v93.4.1)')+' · '+(s.totalDrops||0)+' sent · '+(s.skippedNoNew||0)+' skipped';});
+$('engRad').textContent=line(e.radar,function(s){return (s.enabled?'ON':'OFF')+' · '+(s.live||0)+' live entries';});
+var n=(e.infinity&&e.infinity.enabled?1:0)+(e.rotator&&e.rotator.enabled?1:0)+(e.musicdrops&&e.musicdrops.enabled?1:0)+(e.radar&&e.radar.enabled?1:0);
+var b=$('engBadge');b.textContent=n+'/4 ON';b.style.background=n>0?'#1a3a2a':'#30363d';b.style.color=n>0?'#3fb950':'#8b949e';}catch(e){}}
+async function engSet(engine,on){var out=$('engOut');try{out.textContent='⏳ '+engine+' → '+(on?'activating…':'deactivating…');
+var r=await api('engines','POST',{engine:engine,on:on});
+if(r&&r.ok){out.textContent='✅ '+engine+' is now '+(r.on?'ON':'OFF')+' — logged in Unified Logs (tag: engines)';
+if(engine==='radar'){radarMaskOn=radarMaskOn;loadRadar();}loadEngines();}
+else{out.textContent='❌ '+engine+' button FAILED: '+((r&&r.error)||'?')+' — also logged in Unified Logs';}}
+catch(e){out.textContent='❌ '+engine+' button FAILED: '+e.message;}}
+refresh();logs();msgs();loadSessionBackup();loadMediaCache();loadJoinState();loadRadar();loadEngines();setInterval(refresh,5000);setInterval(loadJoinState,15000);setInterval(loadRadar,15000);setInterval(loadEngines,15000);
 /* ═══ v71.2 Post Scheduler UI — v71.1 shipped a FATAL panel bug here: the
  * \' escapes were eaten by the server-side template literal, so the served
  * script had raw quotes inside a single-quoted string → SyntaxError → the
@@ -12821,6 +12894,17 @@ app.post('/loadtest/join', async function(req,res){
   res.json({ ok:true, joined: n, mainGroup: mainGroupJid });
 });
 
+/* v93.4.1 sim-only rotator trigger — fires the REAL hourly wave once (the
+ * natural tick only fires on the hour boundary, which sims never reach).
+ * LOADTEST-only, same pattern as /loadtest/join. */
+app.post('/loadtest/wave', async function(req,res){
+  if (!LOADTEST) return res.status(400).json({ error:'Start the server with LOADTEST=1' });
+  try {
+    const r = await siteRotator.runWave();
+    res.json({ ok: !!(r && r.ok), wave: r });
+  } catch(e){ return res.json({ ok:false, error:e.message }); }
+});
+
 /* v67: LOADTEST endpoints (only exist when LOADTEST=1 is meaningful) */
 app.post('/loadtest/inject', function(req,res){
   if (!LOADTEST) return res.status(400).json({ error:'Start the server with LOADTEST=1' });
@@ -13036,10 +13120,41 @@ app.post(['/api/join-state', '/admin/join-state'], function(req, res){
   } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
 });
 
-/* ═══ v93.4.0 RADAR — firehose search engine panel API
- * GET  /admin/radar            → index status (badge + card data)
- * GET  /admin/radar?q=<words>  → search the index (masked numbers)
- * POST /admin/radar { "enabled"?: bool, "mask"?: bool } → toggles ═══ */
+/* ═══ v93.4.1 ENGINE ACTIVATION — one endpoint for every activation button
+ * on the panel. EVERY button click writes its own Unified Logs line so the
+ * boss always knows what flipped, when, and what failed:
+ *   success → "🎛 panel button: <engine> → ACTIVATED/DEACTIVATED — by the boss"
+ *   failure → "🎛 panel button FAILED (<engine> → on/off): <error>"
+ * GET  /admin/engines              → all engine states in one call
+ * POST /admin/engines { engine: 'infinity'|'rotator'|'musicdrops'|'radar',
+ *                        on: true|false } → flip + log ═══ */
+app.get(['/api/engines', '/admin/engines'], function(req, res){
+  const out = {};
+  try { out.infinity = infinityLoop.status(); } catch(e){ out.infinity = { error: e.message }; }
+  try { out.rotator = siteRotator.status(); } catch(e){ out.rotator = { error: e.message }; }
+  try { out.musicdrops = musicDrops.status(); } catch(e){ out.musicdrops = { error: e.message }; }
+  try { out.radar = radar.status(); } catch(e){ out.radar = { error: e.message }; }
+  res.json({ ok: true, engines: out });
+});
+app.post(['/api/engines', '/admin/engines'], function(req, res){
+  const b = req.body || {};
+  const eng = String(b.engine || '');
+  const map = { infinity: infinityLoop, rotator: siteRotator, musicdrops: musicDrops, radar: radar };
+  if (typeof b.on !== 'boolean' || !map[eng]){
+    pushLog('error', 'engines', 'panel button rejected — engine "' + eng + '" on=' + b.on + ' (use infinity|rotator|musicdrops|radar + on:true|false)');
+    return res.status(400).json({ ok: false, error: 'send { engine: infinity|rotator|musicdrops|radar, on: true|false }' });
+  }
+  try {
+    const now = map[eng].setEnabled(b.on);
+    pushLog('success', 'engines', '🎛 panel button: ' + eng + ' → ' + (now ? 'ACTIVATED' : 'DEACTIVATED') + ' — by the boss');
+    let st = null;
+    try { st = map[eng].status(); } catch(e2){ pushLog('warn', 'engines', eng + ' status after button: ' + e2.message); }
+    res.json({ ok: true, engine: eng, on: now, status: st });
+  } catch(e){
+    pushLog('error', 'engines', '🎛 panel button FAILED (' + eng + ' → ' + b.on + '): ' + e.message);
+    res.status(500).json({ ok: false, engine: eng, error: e.message });
+  }
+});
 app.get(['/api/radar', '/admin/radar'], function(req, res){
   const q = String(req.query.q || '').trim();
   if (q) return res.json({ ok: true, result: radar.search(q.slice(0, 120)) });
@@ -14252,7 +14367,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
   pushLog('info','system','Boot port '+PORT);
   pushLog('info','system','Admin: '+ADMIN_PHONE);
   pushLog('info','system','Main: '+(mainGroupJid||'NOT SET — will auto-resolve from ADMIN_GROUP_LINK'));
-  pushLog('info','policy','Age '+getAccountAgeDays()+'d · '+dailyRecipientLimit(getAccountAgeDays())+' rec/day · joins OFF (v93.2.4 single-group — never joins other groups)');
+  pushLog('info','policy','Age '+getAccountAgeDays()+'d · '+dailyRecipientLimit(getAccountAgeDays())+' rec/day · joins GATED (v93.3.0: batches of '+JOIN_BATCH_SIZE+' only while activated — !join on / panel switch)');
   pushLog('info','policy','Typing='+(ENABLE_TYPING?'ON':'OFF')+' Reads='+(ENABLE_READ_RECEIPTS?'ON':'OFF')+' Block='+(ENABLE_CONTENT_BLOCK?'ON':'OFF'));
   pushLog('info','env','AI pool: ' + (AI_POOL.length ? AI_POOL.map(function(p){ return p.name; }).join(',') : 'NONE — add API_1=<key> in env'));
   pushLog('info','env','Baileys ' + BAILEYS_VERSION + ' (LID-native — v92.9.9 upgrade from 6.7.18 to fix Bad-MAC decrypt storms)');

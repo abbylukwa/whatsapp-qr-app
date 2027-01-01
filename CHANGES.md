@@ -32,6 +32,60 @@
    api() helper calls /admin/<name> — the Join Batches card 404'd silently.
    Both paths now answer (app.get(['/api/join-state','/admin/join-state'])).
 
+## v93.4.1 — "ALL ENGINES VERIFIED + ACTIVATION BUTTONS + AUTO-MUSIC REMOVED"
+### WHY: the boss: "make sure the searches work and the autodownloads infinity
+### posting works — all the queries settled, the media differentiated from
+### pics gifs to videos, the times they send, if they actually send as
+### albums, make sure they don't flood the server. Remove autodownload
+### music — just download stuff from the links currently there. Add
+### activation buttons on the index file (adding, not recreating the
+### layout) with logs per each button so we know what failed."
+
+1. AUTO-MUSIC REMOVED: music-drops default OFF (MUSIC_DROPS_ENABLED now
+   defaults to 0) AND the saved state file can never re-enable it (same
+   env/toggle-owned rule infinity has used since v93.2 — the sim caught a
+   stale data/music-drops.json re-enabling it). On-demand .play untouched.
+   Boot line: "musicdrops: ready — OFF (v93.4.1 boss order…)".
+2. SETTLED QUERIES: the rotator wave query is now DETERMINISTIC by hour
+   (hourIndex % roster) and logged: 'wave using settled query "top" (33
+   active site(s), 32 resting)'. Infinity already used fixed per-kind
+   rosters with a wrapping cursor — verified, untouched.
+3. ACTIVATION BUTTONS (panel, ADD-ONLY — no layout rebuilt): new
+   "🎛️ Engines — Activation" card: ♾ Infinity ON/OFF · 🖼 Rotator ON/OFF ·
+   🎵 Music ON/OFF · 📡 Radar ON/OFF + Refresh, live per-engine status
+   lines (drops, waves, sent/failed, roster, live entries) and a result
+   box showing each click's outcome or its error.
+4. PER-BUTTON LOGS: GET/POST /admin/engines — every click writes its own
+   Unified Logs line under tag 'engines': success ("🎛 panel button:
+   infinity → ACTIVATED — by the boss"), failure ("panel button FAILED
+   (…): <error>") and rejected clicks ("engine 'bogus'…"). Verified all
+   three kinds in the live sim. Aliased /api/engines.
+5. MISSING COMMANDS WIRED: !rotator on|off|status (promised by the module
+   header since v93.0, never wired) + !musicdrops on|off|status.
+6. STALE-LOG FIX: boot policy line still said "joins OFF (v93.2.4
+   single-group — never joins other groups)" — contradicted the join
+   batches feature. Now: "joins GATED (batches of 5 only while
+   activated)".
+7. /loadtest/wave (LOADTEST-only): fires the real rotator wave on demand
+   — the natural tick only fires on hour boundaries sims never reach.
+8. policy_state.json de-stubbed: a past sim had armed a 24h cooldown on
+   the stub group 120000000000001@g.us in the TRACKED file (would cold-gate
+   the first post-deploy drops until a member warmed the group). Real
+   firstRunAt kept (account age), stub entries zeroed.
+
+### VERIFIED LIVE (stub boot + the REAL Render scraper):
+· Searches: tutorial function test 10/10 OK · .search houses/magetsi/
+  mabhero/imba (Shona) all return real indexed listings with phones.
+· Infinity: cycle 0 started with settled query "trending", kind [image],
+  media gate OPEN; OFF-mid-album + busy-flag verified.
+· Rotator: natural hourly wave fired at the hour boundary — 'wave using
+  settled query "top" (33 active, 32 resting)'; items delivered one-by-one
+  (sent counter climbing); double-wave rejected ('disabled/running').
+· Flood safety PROVEN by the sim itself: the 24h cold-gate blocked
+  scheduled sends to a group with no inbound for 24h (v72.2 warm-chat rule:
+  one member message unblocks everything) — plus wave budget 24 items/h,
+  one-by-one shared queue, 8-15s item gaps (2-3s in sim env).
+
 ## v92.9.43 — "EXIT-134 KILLED: THE BOT DIES BY ITS OWN HAND, CLEANLY, BEFORE V8 CAN ABORT"
 ### WHY: Render emailed "error 134" (process SIGABRT). 134 = V8's own death:
 ### "FATAL ERROR: Reached heap limit Allocation failed — JavaScript heap out of

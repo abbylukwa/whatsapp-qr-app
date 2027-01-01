@@ -113,13 +113,22 @@ async function runWave(){
     try {
         const sites = await getRoster();
         if (!sites.length) return { ok: false, error: 'no sites in roster' };
-        const active = activeSites(sites, hourIndex());
+        const hIdx = hourIndex();
+        const active = activeSites(sites, hIdx);
+        /* v93.4.1 SETTLED QUERIES — the boss: "all the queries are settled,
+         * the search queries are unpredictable." The wave query is now
+         * DETERMINISTIC by hour: hourIndex % roster length — never random,
+         * always predictable from the log, but varied enough that each wave
+         * hunts different content. */
+        const waveQ = ROTATION_QUERIES[hIdx % ROTATION_QUERIES.length] || 'trending';
+        summary.query = waveQ;
+        if (deps) deps.log('info', 'rotator', 'wave using settled query "' + waveQ + '" (' + active.length + ' active site(s), ' + (sites.length - active.length) + ' resting)');
         let budget = WAVE_MAX_ITEMS;
         for (const site of active){
             if (budget <= 0) break;
             try {
                 const kind = site.type;
-                const q = deps.queries().image;   /* generic safe roster query */
+                const q = waveQ;   /* settled per-wave query — deterministic */
                 if (kind === 'image'){
                     const r = await deps.searchImage(q, site.url);
                     const imgs = (r && r.images || []).slice(0, Math.min(ALBUM_MAX, budget));

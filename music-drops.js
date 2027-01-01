@@ -24,7 +24,12 @@ const STATE_FILE      = path.join(__dirname, 'data', 'music-drops.json');
 const SENT_IDS_MAX    = 800;
 
 const state = {
-    enabled: (process.env.MUSIC_DROPS_ENABLED || '1') !== '0',
+    /* v93.4.1 BOSS ORDER: "remove autodownload music — just download stuff
+     * you can get from the links currently there." Auto music drops now
+     * DEFAULT OFF; the sites-only posting engines (infinity + rotator) are
+     * the content pipeline. On-demand .play music is untouched. Re-enable
+     * manually if ever wanted: MUSIC_DROPS_ENABLED=1 or the panel button. */
+    enabled: (process.env.MUSIC_DROPS_ENABLED || '0') !== '0',
     dayKey: '',
     dropHours: [],
     doneHours: [],
@@ -58,6 +63,10 @@ function loadState(){
     try {
         const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {};
         Object.assign(state, saved);
+        /* v93.4.1: enabled is env/toggle-owned — a stale saved state NEVER
+         * re-enables auto music after the boss's removal order (same rule
+         * infinity-loop has used since v93.2). Default: OFF. */
+        state.enabled = (process.env.MUSIC_DROPS_ENABLED || '0') !== '0';
         if (!Array.isArray(state.sentIds)) state.sentIds = [];
     } catch (e) { /* first boot */ }
 }
@@ -128,7 +137,7 @@ function init(d){
     deps = d;
     loadState();
     rollDay();                       /* restore/pick today's hours at boot */
-    if (deps.log) deps.log('info', 'musicdrops', 'ready — ' + (state.enabled ? 'ON' : 'off') + ' · ' + DROPS_PER_DAY +
+    if (deps.log) deps.log('info', 'musicdrops', 'ready — ' + (state.enabled ? 'ON' : 'OFF (v93.4.1 boss order: no auto music — .play on demand still works)') + ' · ' + DROPS_PER_DAY +
         ' random drop(s)/day · today: ' + state.dropHours.map(x => String(x).padStart(2, '0') + ':00').join(', ') +
         ' · ' + state.sentIds.length + ' track(s) already sent');
     timer = setInterval(() => { tick().catch(e => deps.log('error', 'musicdrops', 'tick: ' + e.message)); }, 10 * 60 * 1000);

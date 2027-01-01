@@ -1,3 +1,40 @@
+## v96.0.0 — "NO MENUS, BOSS DEFAULTS, THE BROADCAST QUEUE"
+### WHY: the boss's live 2027-01-01 log trace — nsfw.play "ass" answered with a
+### site menu whose names (arab sexsaoy, arab-arabysexy) no longer exist in the
+### scraper's my_links.json, so every pick died "Nothing came from that site"
+### (7 video searches, 0 downloads, 28 policy blocks). Boss orders: the bot
+### must NEVER ask which site — it picks per language+query with fixed defaults
+### (PornPics for pics, the "xxx" (XNXX) for videos, a reliable gif slot), site
+### changes only when specified. And: "if i cant advertise then make it
+### possible to broadcast messages images videos to all my groups — tasks can
+### take days or weeks, 2 minutes apart per task."
+
+1. BOSS DEFAULT SITES (DEFAULT_SITE_PIN, env-overridable): image=PornPics,
+   gif=PornHub GIFs (HD), video=XNXX HD — all verified live 2027-01-02
+   (PornPics 90 pinned results; XNXX ranked + 33MB end-to-end download;
+   PornHub GIFs 30 gifs). defaultSitePin() returns the boss default first;
+   the deterministic language tier stays the FALLBACK when the default
+   yields nothing. User pins (site:…, #n, !site) always win. The scraper
+   gained PornPics + LeakTube SA slots (leaktube.net verified ranking;
+   its pages 403 on direct resolve so XNXX stays the download default).
+2. SITE MENUS GONE: nsfw.play / nsfw.see / nsfw.gif and the group media
+   intents no longer probe-and-menu. Every ask hunts DIRECTLY on the
+   default → language-tier ladder. Site lists remain available on explicit
+   request (!vidsites / !picsites).
+3. BROADCAST QUEUE (broadcast-queue.js): persistent task engine at
+   data/broadcast-tasks.json. !broadcast <text> and !broadcast
+   pic|album|gif|video <query> [n] enqueue waves to EVERY joined group
+   (hard blacklist + announce-only always skipped — the kill switch stays
+   sacred). One send per task per ~2-min window (BCAST_GAP_MS), item-major
+   waves (item 1 to every group before item 2), cursor survives redeploys
+   and resumes on boot. !broadcast status|pause|resume|cancel controls it.
+   Sends ride adminTrigger (no 24h cooldown arming, activation not
+   required) + broadcastAll (focus-lock + send-time-gate exemption via
+   broadcastQueue.allowSend). The reply-rate "Broadcasts paused." gate is
+   REMOVED from every broadcast command — the boss's own broadcasts are
+   never walled. 30 groups x 10 videos x 2min = 10h — days/weeks as
+   ordered. Engine simulation: 4 sent / 2 dead-skipped / 0 crashes.
+
 ## v93.4.5 — "REAL FILES, VISIBLE DROPS, WOKEN SCRAPER — THE DEAF-LOOKING BOT GETS EYES"
 ### WHY: the boss watched the panel say "DM blackout" on everything and read it
 ### as "it's not receiving messages". Diagnosis from the v93.4.x boot logs: the

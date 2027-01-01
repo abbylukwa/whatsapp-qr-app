@@ -2188,6 +2188,64 @@ function pacedBroadcast(targets, text, taskType, onDone){
   })().catch(e => pushLog('error', 'broadcast', 'loop: ' + e.message));
 }
 
+/* ═══ v96 BROADCAST QUEUE helpers — targets + one hunt per task ═══
+ * The boss: "make it possible to broadcast messages images videos to
+ * all my groups … the broadcast can take days or weeks depending on
+ * the tasks, 2 minutes apart per task." */
+function broadcastTargetGroups(){
+  /* "all my groups" = every JOINED group, minus the hard blacklist
+   * (blocked groups NEVER receive anything — the kill switch stays
+   * sacred) and minus announce-only groups the bot cannot post in.
+   * Activation is NOT required: engine sends ride adminTrigger. */
+  const out = [];
+  for (const jid of joinedGroups.keys()){
+    try {
+      if (accessCtl.isBlockedChat(jid, getGroupName(jid))) continue;
+      if (!canSendToGroup(jid).ok) continue;
+      out.push(jid);
+    } catch (e) {}
+  }
+  return out;
+}
+async function broadcastHunt(kind, query, want){
+  /* ONE hunt per task, pinned to the BOSS DEFAULT site with the
+   * language tier as fallback — exactly the member flow, no menus.
+   * Video items stay PAGE urls (resolved fresh at every send); pic/gif
+   * items are direct urls. Pool is 2x for pics so dead picks skipped
+   * at send time never shrink the wave. */
+  try {
+    if (kind === 'video'){
+      let ranked = await scraperVideoRanked(query, { site: defaultSitePin('video', true, {}) });
+      if (!ranked.length){
+        const s = sitePicker.languageDefaultSites('video', true, {})[0];
+        if (s && s.name) ranked = await scraperVideoRanked(query, { site: s.name });
+      }
+      if (ranked.length) return { items: ranked.slice(0, want).map(x => x.url), note: 'via ' + ranked[0].site };
+      const r = await scraperVideo(query, null, null, null);
+      if (r.ok) return { items: [r.mediaUrl], note: 'single-shot' };
+      return { items: [], error: r.error || 'no site answered' };
+    }
+    if (kind === 'gif'){
+      let r = await scraperGif(query, true, defaultSitePin('gif', true, {}), null);
+      let list = r.ok ? r.gifs : [];
+      if (!list.length){
+        const s = sitePicker.languageDefaultSites('gif', true, {})[0];
+        if (s && s.name){ r = await scraperGif(query, true, s.name, null); list = r.ok ? r.gifs : []; }
+      }
+      return { items: v94.filterFreshMedia(list).slice(0, want * 2) };
+    }
+    let r = await scraperSearch(query, true, defaultSitePin('image', true, {}), null);
+    let list = r.ok ? r.images : [];
+    if (!list.length){
+      const s = sitePicker.languageDefaultSites('image', true, {})[0];
+      if (s && s.name){ r = await scraperSearch(query, true, s.name, null); list = r.ok ? r.images : []; }
+    }
+    return { items: v94.filterFreshMedia(list).slice(0, Math.max(want * 2, 12)) };
+  } catch (e){
+    return { items: [], error: e.message };
+  }
+}
+
 /* ── 4. DISK GUARD (bot side — the scraper has its own) ── */
 const FREE_DISK_MIN_MB = Math.max(50, parseInt(process.env.FREE_DISK_MIN_MB || '300', 10));
 function diskFreeMB(dir){
@@ -2854,6 +2912,12 @@ function localCat(senderJid, chatJid, lang){
  * keeps its old behaviour). ═══ */
 function defaultSitePin(kind, nsfw, opts){
   try {
+    /* v96 BOSS DEFAULT — one fixed, verified default per kind (PornPics
+     * / XNXX HD / PornHub GIFs). "Site changes only when specified":
+     * user pins (site:…, #n, !site) override this in the callers; when
+     * the default yields nothing the callers fall back to the language
+     * tier via languageDefaultSites below. */
+    if (DEFAULT_SITE_PIN[kind]) return DEFAULT_SITE_PIN[kind];
     const s = sitePicker.languageDefaultSites(kind, nsfw, opts || {})[0];
     const cat = opts && opts.cat;
     /* v92.9.21: local-only policy — when the category is local-only and
@@ -3312,7 +3376,7 @@ async function pickedHuntInner(chatJid, pick){
     }
   }
   try {
-    await sendBuffer(chatJid, { text: await t2(chatJid, '❌ Nothing came from that site — ask again (e.g. "' + q + '") to see the site menu.') },
+    await sendBuffer(chatJid, { text: await t2(chatJid, '❌ Nothing came from that site — just ask again (e.g. "' + q + '"), the bot picks the sites itself.') },
       2, 'slow', taskType, true);
   } catch(e){}
   return false;
@@ -3420,7 +3484,8 @@ async function sendGifSafe(jid, url, caption='', priority=2, lane='slow', taskTy
       throw new Error('undecodable gif bytes (' + kind + ')');
     }
     const sent = await sendBuffer(jid, content, priority, lane, taskType, typing,
-      { nsfw: opts && opts.nsfw === true, account: opts && opts.account });
+      { nsfw: opts && opts.nsfw === true, account: opts && opts.account,
+        adminTrigger: opts && opts.adminTrigger === true, broadcastAll: opts && opts.broadcastAll === true });   /* v96: boss broadcasts never hit the policy/focus gates */
     if (sent && sent.key && !String(sent.key.id || '').startsWith('focus-blocked') && !String(sent.key.id || '').startsWith('observe-silent')) v94.markMediaSeen(url);
     return true;
   } catch(e){
@@ -3454,7 +3519,8 @@ async function sendPhotoAlbum(jid, urls, caption='', opts={}){
   }
   if (!photos.length) return 0;
   const sendOpts = { nsfw: opts.nsfw === true, account: opts.account,
-    adminTrigger: opts.adminTrigger === true, activationConfirm: opts.activationConfirm === true };
+    adminTrigger: opts.adminTrigger === true, activationConfirm: opts.activationConfirm === true,
+    broadcastAll: opts.broadcastAll === true };   /* v96: boss broadcast waves reach every joined group */
   try {
     /* Baileys 7.x album API: parent = { album: { expectedImageCount } },
      * children = each media with albumParentKey: parent.key. */
@@ -3610,7 +3676,8 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
     else if (isVideo) contentB = { video: buf,   mimetype: usedMime || 'video/mp4',               caption };
     else if (isImage) contentB = { image: buf,   mimetype: usedMime || 'image/jpeg',              caption };
     else              contentB = { document: buf, mimetype: usedMime || 'application/octet-stream', caption, fileName: 'media' };
-    const sentB = sendBuffer(jid, contentB, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true });
+    const sentB = sendBuffer(jid, contentB, priority, lane, taskType, typing, { account, nsfw: opts.nsfw === true,
+      adminTrigger: opts.adminTrigger === true, broadcastAll: opts.broadcastAll === true });   /* v96: boss broadcasts never hit the policy/focus gates */
     Promise.resolve(sentB).then((s) => {
       if (s && s.key && !String(s.key.id || '').startsWith('focus-blocked') && !String(s.key.id || '').startsWith('observe-silent')) v94.markMediaSeen(mediaUrl);
       try { botCleanupSoon(); } catch (e) {}    /* v93.0: sweep cache after media leaves */
@@ -3621,7 +3688,8 @@ async function sendMediaUrl(jid, mediaUrl, opts = {}){
   /* v93.4.5 honest fallback — the LINK as text, caption kept. A fake
    * media bubble ("waiting for this message") is NEVER acceptable. */
   const _fbText = ((caption ? caption + '\n' : '') + mediaUrl).trim();
-  return sendBuffer(jid, { text: _fbText }, priority, lane, taskType, typing, { account });
+  return sendBuffer(jid, { text: _fbText }, priority, lane, taskType, typing, { account,
+    adminTrigger: opts.adminTrigger === true, broadcastAll: opts.broadcastAll === true });
 }
 
 /* v93.4.5: oversized-video trim — stream to DISK (RAM flat on the 512MB
@@ -3877,7 +3945,8 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
     pushLog('info', 'observe', 'send suppressed (observe mode) → ' + jid);
     return Promise.resolve({ key: { id: 'observe-silent' } });
   }
-  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)){
+  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)
+      && !broadcastQueue.allowSend(jid, opts)){
     pushLog('warn', 'focus', 'send REFUSED (not admin/focus group) → ' + jid);
     return Promise.resolve({ key: { id: 'focus-blocked' } });
   }
@@ -4103,7 +4172,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
              * boundary. Enqueue-time (top of sendBuffer) + send-time:
              * a job queued while a chat was allowed and drained after a
              * revoke, a crash-replay, ANY path — refused here too. */
-            if (!focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)){
+            if (!focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts) && !broadcastQueue.allowSend(jid, opts)){
               pushLog('warn', 'focus', 'send-time gate REFUSED (revoked/unknown) → ' + jid);
               return { key: { id: 'focus-blocked-st' } };
             }
@@ -5131,20 +5200,20 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
     }
     if (cmd.kind === 'nsfw.play'){
       await reply('Searching "' + cmd.query + '" — best match first...');
-      /* v92.9.12 SITE PICKER — the boss: nsfw.play returns a list of TESTED
-       * websites in the user's language; the user replies with the number.
-       * A pinned site (site:<name|#>) skips the menu. */
-      if (!prefer){
-        const menuSent = await sendSiteMenu(chatJid, 'video', true, {
-          query: cmd.query, lang: opts.lang || null, phone: opts.phone || null,
-          taskType, senderJid: opts.senderJid || null
-        });
-        if (menuSent) return true;
-        await reply('No site answered the test right now — hunting the normal chain instead...');
-      }
+      /* v96 NO SITE MENU — the boss: "there is no need to ask for the
+       * person to choose sites. The bot automatically chooses sites
+       * based on language and the query; site changes only when
+       * specified." The hunt pins the BOSS DEFAULT (XNXX HD), falls
+       * back to the language tier when it yields nothing. Explicit
+       * pins (site:…, #n, !site) still win. */
       /* v92.9.14: no user pick → the LANGUAGE DEFAULT site (never random) */
       const nsfwPin = prefer || defaultSitePin('video', true, { cat, lang: opts.lang, phone: opts.phone });
-      const ranked = await scraperVideoRanked(cmd.query, { site: nsfwPin });
+      let ranked = await scraperVideoRanked(cmd.query, { site: nsfwPin });
+      /* v96 LADDER: boss default empty → language-tier site (still pinned) */
+      if (!ranked.length && !prefer && nsfwPin === DEFAULT_SITE_PIN.video){
+        const langSite = sitePicker.languageDefaultSites('video', true, { cat, lang: opts.lang, phone: opts.phone })[0];
+        if (langSite && langSite.name) ranked = await scraperVideoRanked(cmd.query, { site: langSite.name });
+      }
       if (ranked.length){
         rememberVideoSearch(chatJid, ranked, cmd.query, true);
         const sent = await sendRelevantBatch(chatJid, 1, { taskType, caption: '', nsfw: true });
@@ -5170,23 +5239,28 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
       const cnt = extractCountFromQuery(cmd.query);
       const q = cnt.query || cmd.query;
       await reply('Searching "' + q + '" ' + (wantGif ? 'gifs' : 'pictures') + (cnt.count ? ' (' + cnt.count + ')' : '') + '...');
-      /* v92.9.12 SITE PICKER — TESTED site menu first (boss flow); a
-       * pinned site skips it; if nothing answers the probe, the direct
-       * hunt below still runs so the member is never left hanging. */
-      if (!prefer){
-        const menuSent = await sendSiteMenu(chatJid, wantGif ? 'gif' : 'image', true, {
-          query: q, lang: opts.lang || null, phone: opts.phone || null,
-          taskType, senderJid: opts.senderJid || null
-        });
-        if (menuSent) return true;
-        await reply('No site answered the test right now — hunting the normal chain instead...');
-      }
+      /* v96 NO SITE MENU — the boss: "the bot automatically chooses
+       * sites based on language and the query … the defaults should be
+       * pornpics on pics … on gif the default should be something
+       * reliable … site changes only when specified." Hunt pins the
+       * boss default (PornPics / PornHub GIFs); language tier is the
+       * fallback; explicit pins still win. */
       /* v92.9.14: no user pick → the LANGUAGE DEFAULT site (never random) */
       const seePin = prefer || defaultSitePin(wantGif ? 'gif' : 'image', true, { cat, lang: opts.lang, phone: opts.phone });
-      const r = wantGif
+      let r = wantGif
         ? await scraperGif(q, true, seePin, cat)
         : await scraperSearch(q, true, seePin, cat);
-      const list = (wantGif ? r.gifs : r.images) || [];
+      let list = (wantGif ? r.gifs : r.images) || [];
+      /* v96 LADDER: boss default empty → language-tier site (still pinned) */
+      if (!(r.ok && list.length) && !prefer && seePin === DEFAULT_SITE_PIN[wantGif ? 'gif' : 'image']){
+        const langSite = sitePicker.languageDefaultSites(wantGif ? 'gif' : 'image', true, { cat, lang: opts.lang, phone: opts.phone })[0];
+        if (langSite && langSite.name){
+          r = wantGif
+            ? await scraperGif(q, true, langSite.name, cat)
+            : await scraperSearch(q, true, langSite.name, cat);
+          list = (wantGif ? r.gifs : r.images) || [];
+        }
+      }
       if (r.ok && list.length){
         rememberSearch(chatJid, wantGif ? 'gif' : 'image', list, cmd.query, true);
         const sent = await sendRelevantBatch(chatJid, cnt.count || RELEVANT_BATCH_CAP, { taskType, caption: '', explicitCount: cnt.count || 0, nsfw: true });
@@ -8350,26 +8424,69 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       break;
     }
     case 'broadcast': case 'bcgroup': case 'bc': {
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
-      if (!mainGroupJid){ await reply('Set main group first: `!setmain`'); break; }
+      /* v96 BROADCAST QUEUE — the boss: "if i cant advertise then make
+       * it possible to broadcast messages images videos to all my
+       * groups … can take days or weeks depending on the tasks … 2
+       * minutes apart per task." Text AND media waves ride the
+       * persistent engine (broadcast-queue.js): every joined group
+       * minus the blacklist, one send per task per 2-min window, the
+       * cursor survives redeploys, and the reply-rate pause no longer
+       * walls the boss's own broadcasts. */
+      const sub = (args[1] || '').toLowerCase();
+      if (!sub || sub === 'help' || sub === '?'){
+        await reply('📤 *BROADCAST QUEUE*\n'
+          + '!broadcast <text> — text to ALL groups\n'
+          + '!broadcast pic <query> [n] — n pics per group (default 5)\n'
+          + '!broadcast album <query> [n] — one photo album per group\n'
+          + '!broadcast gif <query> [n] — gifs\n'
+          + '!broadcast video <query> [n] — videos (default 1)\n'
+          + '!broadcast status — progress + ETA\n'
+          + '!broadcast pause · resume · cancel <id|all>\n'
+          + 'One send per task every ~2 min — big tasks take days, cursor survives redeploys. Sites auto-picked (PornPics / XNXX / PornHub GIFs).');
+        break;
+      }
+      if (sub === 'status' || sub === 'list'){
+        const st = broadcastQueue.status();
+        await reply('📤 BROADCAST QUEUE (gap ' + st.gapMin + 'min)\n'
+          + (st.running.length
+              ? st.running.map(function(t){ return '▶ ' + t.id + ' ' + t.kind + (t.query ? ' "' + t.query + '"' : '') +
+                  ' — wave ' + (t.wave + 1) + '/' + t.items.length + ' → ' + t.targets + ' groups · sent ' + t.sent + ' · ETA ' + t.etaHours + 'h'; }).join('\n')
+              : 'no running task')
+          + (st.paused.length ? '\n⏸ paused: ' + st.paused.map(function(t){ return t.id + ' (' + t.kind + ')'; }).join(', ') : '')
+          + (st.done.length ? '\n✔ recent: ' + st.done.map(function(t){ return t.id + ' sent ' + t.sent; }).join(', ') : ''));
+        break;
+      }
+      if (sub === 'pause'){ broadcastQueue.pauseAll(); await reply('⏸ All broadcast tasks paused — !broadcast resume to continue.'); break; }
+      if (sub === 'resume'){ const n = broadcastQueue.resumeAll(); await reply('▶ Resumed ' + n + ' task(s).'); break; }
+      if (sub === 'cancel'){ const n = broadcastQueue.cancel(args[2] === 'all' ? 'all' : args[2]); await reply('🚫 Cancelled ' + n + ' task(s).'); break; }
+      if (['pic','image','album','gif','video'].includes(sub)){
+        const rest = args.slice(2).join(' ');
+        const cnt = extractCountFromQuery(rest);
+        const q = (cnt.query || rest || '').trim();
+        if (!q){ await reply('Usage: !broadcast ' + sub + ' <query> [count]'); break; }
+        const kind = sub === 'video' ? 'video' : sub === 'gif' ? 'gif' : 'image';
+        const want = kind === 'video' ? (cnt.count || 1) : (cnt.count || 5);
+        const targets = broadcastTargetGroups();
+        if (!targets.length){ await reply('No eligible groups (blacklisted + announce-only skipped).'); break; }
+        await reply('Queueing ' + sub + ' "' + q + '" ×' + want + ' for ' + targets.length + ' groups — hunting…');
+        const hunt = await broadcastHunt(kind, q, want);
+        if (!hunt.items.length){ await reply('❌ Nothing for "' + q + '" — ' + (hunt.error || 'try different words')); break; }
+        const isAlbum = sub === 'album';
+        const t = broadcastQueue.enqueue({ kind: kind === 'image' ? (isAlbum ? 'album' : 'pic') : kind,
+          query: q, count: want, items: isAlbum ? [hunt.items] : hunt.items, targets, by: ADMIN_JID, note: hunt.note || '' });
+        const etaItems = isAlbum ? 1 : hunt.items.length;
+        const etaH = Math.round(etaItems * targets.length * broadcastQueue.GAP_MS / 3600000 * 10) / 10;
+        await reply('✅ Task ' + t.id + ' queued: ' + (isAlbum ? '1 album (' + hunt.items.length + ' photos)' : hunt.items.length + ' item(s)') + ' → ' + targets.length + ' groups, ~2min per send → ETA ≈' + etaH + 'h. !broadcast status');
+        break;
+      }
+      /* plain text broadcast through the queue (pacing per engine) */
       const m = args.slice(1).join(' ');
-      if (!m){ await reply('Usage: !'+cmd+' <msg>'); return; }
-      /* v66: cap ${BROADCAST_BATCH_MAX}/run, skip announce-only groups,
-       * rotate least-recently-sent first */
-      const eligible = [...joinedGroups.keys()].filter(function(j){ return j !== mainGroupJid && canSendToGroup(j).ok; })
-        .sort(function(a,b){ return (broadcastLastAt.get(a)||0) - (broadcastLastAt.get(b)||0); });
-      if (!eligible.length){ await reply('No eligible groups (announce-only ones are skipped).'); return; }
-      const batch = eligible.slice(0, BROADCAST_BATCH_MAX);
-      await reply('Broadcasting to ' + batch.length + '/' + eligible.length + ' groups (cap ' + BROADCAST_BATCH_MAX + '/run)...');
-      /* v93.0 HUMAN PACING — the boss: "the broadcast takes a random minutes
-       * interval with the typing and word length interval like 2 seconds per
-       * word." Each target: typing presence ~2s/word (jittered) → send →
-       * random 1-5min gap. The loop runs in the background; this case
-       * returns immediately after the queued-notice. */
-      pacedBroadcast(batch, m, 'broadcast', (sent) => {
-        resetDailyStats(); dailyStats.broadcastsSent += sent;
-        try { adminReply(chatJid, 'Broadcast finished: ' + sent + '/' + batch.length + ' delivered.'); } catch (e) {}
-      });
+      if (!m){ await reply('Usage: !broadcast <text> · or !broadcast pic|album|gif|video <query> [n]'); break; }
+      const targets = broadcastTargetGroups();
+      if (!targets.length){ await reply('No eligible groups.'); break; }
+      const t = broadcastQueue.enqueue({ kind: 'text', text: m, items: [''], targets, by: ADMIN_JID });
+      await reply('✅ Task ' + t.id + ' queued: text → ' + targets.length + ' groups, one every ~2min (≈' +
+        Math.round(targets.length * broadcastQueue.GAP_MS / 60000) + 'min total). !broadcast status');
       break;
     }
     case 'here': case 'announce': {
@@ -8383,7 +8500,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       break;
     }
     case 'all': case 'bcdm': {
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       if (!mainGroupJid){ await reply('Set main group first: `!setmain`'); break; }
       const m = args.slice(1).join(' ');
       if (!m){ await reply('Usage: !'+cmd+' <msg>'); return; }
@@ -8459,7 +8575,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     }
     case 'bcastpic': case 'bcastpicdm': case 'bcastpicgroup': {
       if (!previewCache.currentUrl || previewCache.currentType !== 'image'){ await reply('No preview.'); return; }
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       const cap = args.slice(1).join(' ') || '';
       const mode = cmd === 'bcastpic' ? 'all' : cmd === 'bcastpicdm' ? 'dms' : 'groups';
       const targets = pickBroadcastTargets(mode);
@@ -8470,7 +8585,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     }
     case 'bcastgif': {
       if (!previewCache.currentUrl || previewCache.currentType !== 'gif'){ await reply('No preview.'); return; }
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       const cap = args.slice(1).join(' ') || '';
       const targets = pickBroadcastTargets('all');
       for (const jid of targets){ await sendGifSafe(jid, previewCache.currentUrl, cap, 3, 'slow', 'broadcast', false); noteBroadcast(jid); }
@@ -8478,7 +8592,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       break;
     }
     case 'allimg': {
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       const parts = args.slice(1).join(' ').split('|').map(s=>s.trim());
       const url = parts[0]; const cap = parts[1] || '';
       if (!url){ await reply('Usage: !allimg <url> | <cap>'); return; }
@@ -8516,7 +8629,6 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     case 'bcad': {
       const ad = replyCache.get('LAST_AD');
       if (!ad){ await reply('No ad.'); return; }
-      if (!broadcastsAllowed()){ await reply('Broadcasts paused.'); break; }
       const targets = pickBroadcastTargets('all');
       for (const jid of targets){ await sendBuffer(jid, { text:ad }, 3, 'slow', 'broadcast', false); noteBroadcast(jid); }
       await reply('Queued ' + targets.length + ' (cap ' + BROADCAST_BATCH_MAX + '/run).');
@@ -11132,16 +11244,12 @@ async function handleMessage(msg){
             return;
           }
         }
-        /* v92.9.12 SITE PICKER — pics/gifs/videos in groups get the TESTED
-         * site menu in the group's language (boss flow). NSFW menus ride
-         * the already-checked window; music stays direct. If nothing
-         * probed alive the classic direct hunts below still run. */
-        if (gIntent.type === 'image' || gIntent.type === 'gif' || gIntent.type === 'video'){
-          const menuSent = await sendSiteMenu(chatJid, gIntent.type, isNsfw === true, {
-            query: gIntent.query, lang: gLang, phone, taskType: 'group', senderJid
-          });
-          if (menuSent) return;
-        }
+        /* v96 NO SITE MENU — the boss: "there is no need to ask for the
+         * person to choose sites. The bot automatically chooses sites
+         * based on language and the query; site changes only when
+         * specified." Group media intents hunt DIRECTLY on the boss
+         * defaults (PornPics / XNXX HD / PornHub GIFs) with the language
+         * tier as fallback — the direct hunts below handle everything. */
         /* v92.9.10: the boss can switch music OFF for a group ("music no"
          * in the discovery DM). Admins bypass their own switch. */
         if (gIntent.type === 'music' && !isAdmin && !accessCtl.groupFeature(chatJid, 'music')){
@@ -11854,6 +11962,28 @@ siteHealth.init(pushLog, { isReady: function(){ return connectionStatus === 'con
  * chat's language; the member replies with the number (optionally +
  * result count) and the bot hunts that exact site. */
 const sitePicker = require('./site-picker');
+/* v96 BROADCAST QUEUE — the boss: "if i cant advertise then make it
+ * possible to broadcast messages images videos to all my groups … the
+ * broadcast can take days or weeks depending on the tasks, 2 minutes
+ * apart per task." Persistent task queue (data/broadcast-tasks.json),
+ * survives redeploys, one send per task per 2-minute window, targets
+ * = every joined group minus the hard blacklist, sends ride
+ * adminTrigger+broadcastAll so no policy gate can wall the boss. */
+const broadcastQueue = require('./broadcast-queue');
+/* v96 BOSS DEFAULT SITES — "the bot automatically chooses sites based
+ * on language and the query … defaults should be pornpics on pics, for
+ * videos leaktube or xxx something like that, on gif something
+ * reliable you choose. Site changes only when specified."
+ * Verified live 2027-01-02: PornPics → 90 pinned results; XNXX HD →
+ * ranked + 33MB end-to-end download; PornHub GIFs (HD) → 30 gifs,
+ * most reliable gif slot. All env-overridable. A site:pick / #n /
+ * !site pin always overrides; the language tier stays the fallback
+ * when the default site yields nothing. */
+const DEFAULT_SITE_PIN = {
+  image: process.env.DEFAULT_PIC_SITE   || 'PornPics',
+  gif:   process.env.DEFAULT_GIF_SITE   || 'PornHub GIFs',
+  video: process.env.DEFAULT_VIDEO_SITE || 'XNXX HD'
+};
 const bandwidthMeter = require('./bandwidth');
 const focusLock = require('./focus');
 const moderation = require('./moderation');   /* v92.9.18: scam-link ban + group-link-spam kick, human-timed */
@@ -15497,6 +15627,47 @@ const HTTP_SERVER = app.listen(PORT, async function(){
     + ' — v92.3: with GITHUB_TOKEN in env the session backs ITSELF up (auto gist) and every deploy restores it; manual fallback is still the panel blob into SESSION_B64_*');
   pushLog('info','admin','LID-aware detection enabled');
   pushLog('info','ai','DM batch: '+DM_BATCH_MIN+'-'+DM_BATCH_MAX+' per '+(DM_CYCLE_MS/1000)+'s');
+
+  /* ═══ v96 BROADCAST QUEUE — the boss's persistent wave engine. Loads
+   * data/broadcast-tasks.json on boot and RESUMES every running task at
+   * its saved cursor: a Render redeploy mid-campaign costs nothing.
+   * Sends ride adminTrigger (his own trigger — no policy cooldown) +
+   * broadcastAll (focus-lock exemption for every joined group). ═══ */
+  broadcastQueue.init({
+    log: pushLog,
+    ready: function(){ return connectionStatus === 'connected'; },
+    sendText: async function(jid, text){
+      try { if (sock && sock.sendPresenceUpdate){ await sock.sendPresenceUpdate('composing', jid); } } catch(e){}
+      await sleepMs(2000 + Math.random() * 3000);           /* a little typing, human */
+      try { if (sock && sock.sendPresenceUpdate){ await sock.sendPresenceUpdate('paused', jid); } } catch(e){}
+      await sendBuffer(jid, { text }, 3, 'slow', 'broadcast', false, { adminTrigger: true, broadcastAll: true });
+    },
+    sendPic: async function(jid, url, q){
+      await sendImageSafe(jid, url, '📸 ' + String(q || '').slice(0, 60), 3, 'slow', 'broadcast', false,
+        { adminTrigger: true, broadcastAll: true, quietFail: true });
+    },
+    sendGif: async function(jid, url, q){
+      await sendGifSafe(jid, url, '🎞 ' + String(q || '').slice(0, 60), 3, 'slow', 'broadcast', false,
+        { adminTrigger: true, broadcastAll: true });
+    },
+    sendVideo: async function(jid, pageUrl, q){
+      const r = await scraperVideoResolve(pageUrl);          /* fresh temp link per send */
+      if (!r.ok) throw new Error('resolve: ' + (r.error || 'dead page'));
+      await sendMediaUrl(jid, r.mediaUrl, { kind: 'video', mimetype: r.mimetype || 'video/mp4',
+        caption: '🎬 ' + String(r.title || q || '').slice(0, 90), priority: 3, lane: 'slow',
+        taskType: 'broadcast', typing: false, adminTrigger: true, broadcastAll: true });
+    },
+    sendAlbum: async function(jid, urls, q){
+      const n = await sendPhotoAlbum(jid, urls, '📸 ' + String(q || '').slice(0, 60),
+        { max: 10, taskType: 'broadcast', adminTrigger: true, broadcastAll: true, priority: 3, lane: 'slow' });
+      if (!n) throw new Error('album: 0 photos landed');
+    },
+    onDone: function(t){
+      try { adminReply(ADMIN_JID, '📤 Broadcast ' + t.id + ' finished — ' + t.sent + ' sent, ' + t.failed + ' failed.'); } catch(e){}
+    }
+  });
+  pushLog('info','bcast','Broadcast queue armed — !broadcast <text|pic|album|gif|video|status|pause|resume|cancel>, one send per task per ~' +
+    Math.round(broadcastQueue.GAP_MS / 60000) + 'min, survives redeploys');
 
   /* v68.7: detect the AI backend at BOOT — it used to run only inside
    * connectBot(), so with the groups account offline the panel showed

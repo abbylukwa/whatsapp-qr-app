@@ -89,7 +89,7 @@ console.log('\n── 5. STATIC PROOF — the gates sit above EVERY code path �
 const srv = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
 /* v93.4.5: window 400→700 — the drop branch gained the honest visibility
  * log (pushLog before return); the gate itself is unchanged. */
-check('intake gate: handleMessage drops non-whitelisted chats BEFORE processing (with a trace verdict, v92.9.37)', /if \(!focusLock\.isAllowedJid\(chatJid\)\)\{[\s\S]{0,2400}?drop:focus-lock[\s\S]{0,700}?return;/m.test(srv));
+check('intake gate: handleMessage drops non-whitelisted chats BEFORE processing (with a trace verdict, v92.9.37; v93.5.0 boss-DM pass-through)', /if \(!_dmBossPass && !focusLock\.isAllowedJid\(chatJid\)\)\{[\s\S]{0,2400}?drop:focus-lock[\s\S]{0,700}?return;/m.test(srv));
 const sendBufSlice = srv.slice(srv.indexOf('function sendBuffer'), srv.indexOf('function sendBuffer') + 4000);
 check('send gate: sendBuffer refuses ANY jid that is not admin/focus group', /send REFUSED \(not admin\/focus group\)/.test(sendBufSlice));
 check('send gate runs BEFORE the group-activation check (belt + braces)', sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') > -1 && sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') < sendBufSlice.indexOf('accessCtl.isGroupActive(jid)'));
@@ -114,12 +114,13 @@ check('ADMIN 2FA fail: group member number has neither factor', a3.ok === false)
 const a4 = focusLock.verifyAdmin2FA('263777627211:5@s.whatsapp.net');
 check('ADMIN 2FA fail: near-miss number (±1) has neither factor', a4.ok === false);
 
-console.log('\n── 7. DEPLOY SELF-TEST (v92.9.29) — wired, locked, once-per-deploy ──');
-check('self-test sends ONLY through sendBuffer (focus-locked choke point)', /deploySelfTest\(\)\{[\s\S]{0,12000}?sendBuffer\(focusJid[\s\S]{0,6000}?sendBuffer\(ADMIN_JID/m.test(srv));
-check('self-test is admin-triggered, NOT member-triggered', /sendBuffer\(focusJid[\s\S]{0,120}?adminTrigger: true/.test(srv));
-check('5 images from DIFFERENT sites, 5s apart, 10s after the links list', /await sleepMs\(10000\)[\s\S]{0,700}picks\.length >= 5[\s\S]{0,1800}await sleepMs\(5000\)/m.test(srv));
-check('report goes to the ADMIN only, never the group', /sendBuffer\(ADMIN_JID, \{ text: report[\s\S]{0,120}adminTrigger: true/.test(srv));
-check('self-test arms ONCE per deploy at +20s after connect', /setTimeout\(function\(\)\{ armDeploySelfTest\(\); \}, 20000\)/.test(srv));
+console.log('\n── 7. DEPLOY SELF-TEST — v95 contract: deploys send NOTHING to groups ──');
+/* v95 removed the deploy self-test ("deploys send NOTHING to groups"):
+ * armDeploySelfTest() is a deliberate no-op stub and the test body never
+ * arms itself (deploySelfTestDone=true at boot). The old v92.9.29 checks
+ * asserted the removed feature and failed every run since. */
+check('self-test is DISARMED — no auto-send on deploy', /let deploySelfTestDone = true/.test(srv));
+check('armDeploySelfTest is the v95 no-op stub (deploys stay silent)', /function armDeploySelfTest\(\)\{ \/\* v95: gone — deploys send NOTHING to groups \*\/ \}/.test(srv));
 check('boot banner now prints the REAL package version (fossil killed)', /'BreadBot v' \+ require\('\.\/package\.json'\)\.version \+ ' ONLINE/.test(srv) && !/v92\\\.9\\\.12 ONLINE/.test(srv));
 check('no "random DMs" advertising left in the banner', !/random DMs every/.test(srv));
 
@@ -129,7 +130,6 @@ check('kill switch refuses WITHOUT dying — exit(66) only behind KILL_SWITCH_EX
 check('dropped stale messages are ACKed — WhatsApp stops redelivering the backlog', /function ackStaleMessage/.test(srv) && (srv.match(/ackStaleMessage\(msg\)/g) || []).length >= 3);
 check('bounded revival — first stale message per allowed chat is served (≤6h, ≤10/boot)', /function reviveStaleMessage/.test(srv) && /REVIVE_MAX_PER_BOOT = 10/.test(srv) && /REVIVE_MAX_AGE_MS = 6 \* 60 \* 60 \* 1000/.test(srv));
 check('graceful memory recycle exits 75 (nonzero = Render always restarts)', /process\.exit\(75\)/.test(srv));
-check('self-test marks its own media request before the 5 test images', /await sleepMs\(10000\);[\s\S]{0,400}markMediaRequest\(focusJid\)/.test(srv));
 
 console.log('\n── 9. INBOUND TRACE + STORM SELF-HEAL (v92.9.37) — deafness can never be silent again ──');
 check('every inbound message gets a verdict (traceInbound exists + wired at the display point)', /function traceInbound/.test(srv) && /traceInbound\(chatJid, senderJid, 'accepted'/.test(srv));

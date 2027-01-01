@@ -70,12 +70,14 @@ check('infinity loop reads live group size', il.includes('groupSizeOf(jid)') && 
 check('infinity loop sends WhatsApp albums', typeof inf.scheduleForSize === 'function' && il.includes('deps.sendAlbum'));
 check('manual asks unaffected by autosend schedule', !/gateAllow\([^)]*sched/.test(srv));
 
-console.log('\n── 5. INVITES + JOIN ADVERTISING ──');
+console.log('\n── 5. INVITES + JOIN ADVERTISING (v97: blast REMOVED, 5-FA gate) ──');
 check('invite card has blank line between group name and link', /\\n\\n/.test(fs.readFileSync(path.join(__dirname,'features-v94.js'),'utf8')) && srv.includes('groupInviteCard('));
-check('all link sends replaced with groupInviteCard', (srv.match(/groupInviteCard\(/g) || []).length >= 5);
-check('advertise on member join + bot self-join', srv.includes('advertiseGroupLink(id,') && srv.includes('advertiseGroupLink(res,'));
-check('invite blast endpoint for the 11 numbers', srv.includes("app.post('/admin/invite-numbers'") && srv.includes('INVITE_BLAST_NUMBERS'));
-check('11 numbers listed', (srv.slice(srv.indexOf('const INVITE_BLAST_NUMBERS'), srv.indexOf('const INVITE_BLAST_SET')).match(/'\d{10,12}'/g) || []).length === 11);
+check('all link sends replaced with sendVerifiedInviteCard (5-FA)', (srv.match(/sendVerifiedInviteCard\(/g) || []).length >= 4);
+/* v96.3/v97: joins are SILENT — advertiseGroupLink is never called, the
+ * blast numbers/drip are gone, and every card goes through the 5-FA gate. */
+check('no advertise on join (v96.3 silent joins)', !/advertiseGroupLink\((id|res),/.test(srv));
+check('invite blast REMOVED (v97)', !srv.includes('INVITE_BLAST_NUMBERS') && !/\binviteBlastOk\s*\(/.test(srv) && !srv.includes('sendOneInvite'));
+check('every link send is 5-FA verified', srv.includes('sendVerifiedInviteCard(') && srv.includes('verifyLinkSendFive('));
 
 console.log('\n── 6. AI CONTEXT 5→10 + ADMIN/GROUP REPLIES ──');
 check('recentGroupLines grows 5→10', /Math\.min\(10,\s*5\s*\+/.test(srv));
@@ -96,10 +98,12 @@ check('only one _lidGroupShaped declaration', (srv.match(/const _lidGroupShaped 
 
 console.log('\n── 8. v94.2 JOIN LIMITS / WAITS / VARIED VIDEO RESPONSES ──');
 const rot = fs.readFileSync(path.join(__dirname,'site-rotator.js'),'utf8');
-check('join caps tuned for 777 links (8/batch, 40/day, 6-23h)',
-  /JOIN_BATCH_SIZE \|\| '8'/.test(srv) && /JOIN_MAX_PER_DAY \|\| '40'/.test(srv) && /JOIN_ACTIVE_HOUR_START = 6/.test(srv));
-check('join gaps 3-6min in-batch, 20-40min rest',
-  /\[3 \* 60 \* 1000, 6 \* 60 \* 1000\]/.test(srv) && /\[20 \* 60 \* 1000, 40 \* 60 \* 1000\]/.test(srv));
+/* v94.2→v96.2 boss spec (supersedes the old 8/40/6-23h caps): "15-30s join
+ * per link until ALL links are done", batch 10000, daily cap lifted, 24/7. */
+check('join caps: until-ALL-done (10000/batch, no daily cap, 24/7)',
+  /JOIN_BATCH_SIZE \|\| '10000'/.test(srv) && /JOIN_MAX_PER_DAY \|\| '1000000'/.test(srv) && /'0-24'/.test(srv));
+check('join gaps 15-30s per link (one continuous run)',
+  /\[15 \* 1000, 30 \* 1000\]/.test(srv));
 check('seen group invite links queue even while join gate is OFF',
   /if \(!text\) return 0;/.test(srv.slice(srv.indexOf('function autoQueueSeenInvites'))));
 check('site-rotator respects size-based wait + albums + varied queries',

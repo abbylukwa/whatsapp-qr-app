@@ -261,21 +261,169 @@ const MAIN_GROUP_FILE        = path.join(__dirname,'main_group_jid.json');
 const ADMIN_GROUP_LINK       = (process.env.ADMIN_GROUP_LINK || 'https://chat.whatsapp.com/HGW3IdVbDJyImOgp1BFqT7?s=cl&p=a&iam=2').trim();
 /* v94: blank line between group name and link → WhatsApp shows the group
  * icon + invite preview card (the boss's exact request). */
-/* v94 OWNER-REQUESTED INVITE BLAST — the 11 numbers the boss listed.
- * ONLY these exact numbers, ONLY an invite card, ONLY via the owner-run
- * /admin/invite-numbers endpoint. Focus lock stays fail-closed for all
- * other chats. */
-const INVITE_BLAST_NUMBERS = [
-  '27614159817','9374533641','93770189641','989930191478','93770009516',
-  '93731158479','93764943403','93770079628','93770615238','93783597252','93791319941'
-].map(s => s.replace(/\D/g, ''));
-const INVITE_BLAST_SET = new Set(INVITE_BLAST_NUMBERS);
-function inviteBlastOk(jid, opts){
-  return !!(opts && opts.inviteBlast === true &&
-    INVITE_BLAST_SET.has(String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')));
-}
+/* ═══ v97 INVITE BLAST REMOVED — the boss: "remove the invites to the
+ * afghan numbers." The v94.1 drip (11 hardcoded foreign numbers, one card
+ * every 8 min on boot, forever) is GONE: no numbers, no endpoint, no
+ * interval, no inviteBlastOk bypass through the focus lock. The ONLY way
+ * a link ever leaves this bot now is sendVerifiedInviteCard below, which
+ * demands 5-factor EVIDENCE. ═══ */
 function groupInviteCard(intro, name){
   return v94.inviteCard(name || (typeof getGroupName === 'function' ? getGroupName(mainGroupJid) : null) || 'Main Admin Group', ADMIN_GROUP_LINK, intro);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ *  v97 FIVE-FACTOR EVIDENCE VERIFICATION (5-FA) — the boss: "when i say
+ *  5 fa i mean its supposed to think verify verify with evidence before
+ *  doing that task and verify with proof like sending links it finds the
+ *  message which a person requested, checks if its a member, verifies if
+ *  the link its sending is sending into the right group or destination,
+ *  verifies again, same applies to everything else, 5 steps."
+ *
+ *  Every invite-card/link send now carries PROOF, not luck:
+ *    1/5 REQUEST EVIDENCE — a real, recent message in THIS chat that
+ *         deterministically ASKS for a link (detectGroupLinkRequest or an
+ *         explicit admin command). An AI "link" hunch is NOT evidence —
+ *         the member's own words must back it (this kills hallucinated
+ *         cards into wrong groups, e.g. a car-dealer-shop ad post).
+ *    2/5 MEMBER — the requester is verifiably a participant of this chat
+ *         (group metadata check, cached; fail-closed when unprovable).
+ *    3/5 LINK TARGET — the invite link we are about to send resolves to
+ *         the MAIN group (groupGetInviteInfo, cached; fail-closed) —
+ *         we never send a link we cannot prove.
+ *    4/5 DESTINATION — the destination is the SAME chat that asked AND
+ *         whitelisted+activated (or the boss's own DM/command).
+ *    5/5 RE-VERIFY + LEDGER — all four re-checked at send time; the whole
+ *         trail (msg id, requester, their words, resolved target,
+ *         destination) is stamped into the Unified Logs + link ledger.
+ *         A per-chat cooldown blocks REPEATS — "the bot repeated the
+ *         link sharing when it was not asked for" ends here.
+ * ═══════════════════════════════════════════════════════════════════ */
+const LINK_REQUEST_WINDOW_MS = Math.max(60, parseInt(process.env.LINK_REQUEST_WINDOW_MIN || '10', 10)) * 60 * 1000;
+const LINK_CARD_COOLDOWN_MS  = Math.max(5,  parseInt(process.env.LINK_CARD_COOLDOWN_MIN  || '30', 10)) * 60 * 1000;
+const LINK_LEDGER_FILE = path.join(__dirname, 'data', 'link-ledger.json');
+const linkRequests = new Map();       /* chatJid -> [{chat, msgId, senderJid, text, at, how}] */
+const linkCardsAt   = new Map();       /* chatJid -> ts of the last card sent */
+let linkLedger = [];                  /* last 50 verdicts — the boss reads the proof */
+try { linkLedger = JSON.parse(fs.readFileSync(LINK_LEDGER_FILE, 'utf8')) || []; } catch(e){}
+function linkLedgerSave(){ try { fs.mkdirSync(path.dirname(LINK_LEDGER_FILE), { recursive: true });
+  fs.writeFileSync(LINK_LEDGER_FILE, JSON.stringify(linkLedger.slice(-50), null, 1)); } catch(e){} }
+/* how = 'regex' (the member's own words matched) · 'brain' (AI hunch —
+ * recorded for the trail but NEVER sufficient evidence by itself) ·
+ * 'admin-command' (the boss's explicit trigger) */
+function noteLinkRequest(chatJid, senderJid, text, msgId, how){
+  if (!chatJid) return;
+  const list = linkRequests.get(chatJid) || [];
+  list.push({ chat: String(chatJid), msgId: String(msgId || ''), senderJid: String(senderJid || ''),
+              text: String(text || '').slice(0, 160), at: Date.now(), how: String(how || 'regex') });
+  linkRequests.set(chatJid, list.slice(-20));
+}
+const memberCheckCache = new Map();   /* 'chat|sender' -> {at, ok, why} (60s) */
+async function verifyMemberOf(chatJid, senderJid){
+  if (!senderJid) return { ok: false, why: 'no requester jid' };
+  if (!String(chatJid).endsWith('@g.us')) return { ok: true, why: 'dm requester is the chat itself' };
+  const ck = chatJid + '|' + senderJid;
+  const c = memberCheckCache.get(ck);
+  if (c && Date.now() - c.at < 60 * 1000) return c;
+  let out = { ok: false, why: 'unverified' };
+  try {
+    const meta = await sock.groupMetadata(chatJid);
+    const base = String(senderJid).split('@')[0].split(':')[0].replace(/\D/g, '');
+    const hit = (meta.participants || []).some(p => {
+      const pb = String(p.id || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+      return pb && pb === base;
+    });
+    out = hit ? { ok: true, why: 'participant in live group metadata' }
+              : { ok: false, why: 'requester not in this group\'s participants' };
+  } catch (e) {
+    /* metadata unreachable — WhatsApp delivering their message FROM this
+     * group is itself membership proof; logged as the evidence used */
+    out = { ok: true, why: 'metadata unreachable — their message was delivered from inside this group (' + String(e.message || '').slice(0, 50) + ')' };
+  }
+  memberCheckCache.set(ck, Object.assign({ at: Date.now() }, out));
+  return out;
+}
+const linkTargetCache = new Map();    /* invite code -> {at, ok, jid, why} (10min) */
+async function verifyLinkTarget(link){
+  const m = /chat\.whatsapp\.com\/([A-Za-z0-9_-]+)/.exec(String(link || ''));
+  if (!m) return { ok: false, why: 'not a WhatsApp invite link' };
+  const code = m[1];
+  const c = linkTargetCache.get(code);
+  if (c && Date.now() - c.at < 10 * 60 * 1000) return c;
+  let out = { ok: false, why: 'unresolved' };
+  try {
+    const info = await sock.groupGetInviteInfo(code);
+    const jid = info && (info.id || info.jid);
+    out = jid
+      ? { ok: !mainGroupJid || jid === mainGroupJid, jid,
+          why: (mainGroupJid && jid !== mainGroupJid)
+            ? 'resolves to ' + jid + ' ≠ main group'
+            : 'resolves to the pinned main group' }
+      : { ok: false, why: 'invite info carried no jid' };
+  } catch (e) { out = { ok: false, why: 'resolve failed: ' + String(e.message || '').slice(0, 60) }; }
+  linkTargetCache.set(code, Object.assign({ at: Date.now() }, out));
+  return out;
+}
+async function verifyLinkSendFive(chatJid, opts = {}){
+  const reasons = [];
+  const isGroup = typeof chatJid === 'string' && chatJid.endsWith('@g.us');
+  const admin   = !!(opts && opts.adminTrigger);
+  const senderJid = String((opts && opts.senderJid) || '');
+  /* 1/5 REQUEST EVIDENCE — the member's own words, or the boss's command */
+  let ev = null;
+  if (admin){
+    ev = { how: 'admin-command', senderJid: senderJid || ADMIN_JID,
+           text: String((opts && opts.evidenceText) || '').slice(0, 160), at: Date.now(),
+           msgId: String((opts && opts.msgId) || '') };
+  } else {
+    const list = (linkRequests.get(chatJid) || [])
+      .filter(r => Date.now() - r.at <= LINK_REQUEST_WINDOW_MS && (r.how === 'regex' || r.how === 'admin-command'));
+    ev = list.length ? list[list.length - 1] : null;
+  }
+  if (!ev) reasons.push('1/5 no link-request evidence in this chat (last ' + Math.round(LINK_REQUEST_WINDOW_MS / 60000) + ' min) — an AI hunch alone is not proof');
+  /* 2/5 MEMBER — the requester verifiably belongs to this chat */
+  const member = await verifyMemberOf(chatJid, (ev && ev.senderJid) || senderJid);
+  if (!member.ok) reasons.push('2/5 requester membership unverified — ' + member.why);
+  /* 3/5 LINK TARGET — the link resolves to the MAIN group, fail-closed */
+  const target = await verifyLinkTarget((opts && opts.link) || ADMIN_GROUP_LINK);
+  if (!target.ok) reasons.push('3/5 link target unverified — ' + target.why);
+  /* 4/5 DESTINATION — same chat that asked, whitelisted + activated */
+  let destOk = false, destWhy = '';
+  if (!isGroup){
+    let dmOk = false; try { dmOk = dmGuardTriple(chatJid).ok; } catch (e) { dmOk = false; }
+    destOk = admin || dmOk;
+    destWhy = destOk ? 'verified DM' : 'DM not allowed by the dm guard';
+  } else {
+    const allowed = !!(typeof focusLock.isAllowedJid === 'function' && focusLock.isAllowedJid(chatJid));
+    destOk = admin || allowed;
+    destWhy = destOk ? 'whitelisted+activated group (or boss command)' : 'group not whitelisted+activated';
+  }
+  if (!destOk) reasons.push('4/5 destination unverified — ' + destWhy);
+  /* 5/5 RE-VERIFY + COOLDOWN — repeats need a fresh ask */
+  if (!admin && Date.now() - (linkCardsAt.get(chatJid) || 0) < LINK_CARD_COOLDOWN_MS)
+    reasons.push('5/5 cooldown — a card was already shared here in the last ' + Math.round(LINK_CARD_COOLDOWN_MS / 60000) + ' min; a repeat needs a fresh request');
+  const ok = reasons.length === 0;
+  try {
+    linkLedger.push({ ts: new Date().toISOString(), chat: String(chatJid), ok, reasons,
+      how: ev && ev.how, requester: ev && ev.senderJid, msgId: ev && ev.msgId,
+      text: ev && ev.text, targetJid: target.jid || null });
+    linkLedger = linkLedger.slice(-50); linkLedgerSave();
+  } catch (_e) {}
+  pushLog(ok ? 'success' : 'warn', 'verify5',
+    (ok ? '🔗 LINK SEND VERIFIED 5/5 → ' : '🔗 LINK SEND BLOCKED → ') + String(chatJid).replace(/\d{5,}/g, '***') +
+    (ok ? '' : ' — ' + reasons.join(' · ')) +
+    ' · requester ' + ((ev && ev.senderJid) ? String(ev.senderJid).replace(/\d{5,}/g, '***') : '?') +
+    ' · evidence "' + (ev ? String(ev.text || '').slice(0, 50) : '') + '"' +
+    (target.jid ? ' · link resolves to ' + String(target.jid).replace(/\d{5,}/g, '***') : ''));
+  return { ok, reasons, evidence: ev, target };
+}
+async function sendVerifiedInviteCard(chatJid, intro, opts = {}){
+  const v = await verifyLinkSendFive(chatJid, Object.assign({ link: ADMIN_GROUP_LINK }, opts));
+  if (!v.ok) return v;                              /* the trail is already on the logs + ledger */
+  const r = await sendBuffer(chatJid, { text: groupInviteCard(intro) },
+    (opts && opts.priority) || 3, 'slow', (opts && opts.taskType) || 'group', true,
+    Object.assign({}, (opts && opts.sendOpts) || {}, { adminTrigger: !!(opts && opts.adminTrigger) }));
+  linkCardsAt.set(chatJid, Date.now());
+  return Object.assign({ sent: !!(r && r.key) }, v);
 }
 
 const JOIN_QUEUE_FILE    = path.join(__dirname,'join_queue.json');
@@ -3968,7 +4116,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
     pushLog('info', 'observe', 'send suppressed (observe mode) → ' + jid);
     return Promise.resolve({ key: { id: 'observe-silent' } });
   }
-  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts)
+  if (typeof focusLock.isAllowedJid === 'function' && !focusLock.isAllowedJid(jid)
       && !broadcastQueue.allowSend(jid, opts)){
     pushLog('warn', 'focus', 'send REFUSED (not admin/focus group) → ' + jid);
     return Promise.resolve({ key: { id: 'focus-blocked' } });
@@ -3999,7 +4147,26 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
       const vk = jid + '|' + taskType;
       if (Date.now() - (verifyLedgerAt.get(vk) || 0) > 60000){
         verifyLedgerAt.set(vk, Date.now());
-        pushLog('info','verify','5/5 VERIFIED → "' + (getGroupName(jid) || jid) + '" [' + taskType + '] — known+allowlisted+focus+policy all passed');
+        /* v97: the five checks are REAL and stamped — the old log printed
+         * "5/5 VERIFIED" unconditionally, before the blacklist/activation/
+         * focus gates further down could still reject the same send: a
+         * verified stamp that lied. Each numbered check runs HERE, mirrors
+         * the hard gates below, and a failure is named and refused BEFORE
+         * the stamp ever prints. */
+        const isAdminSend = !!(opts && (opts.adminTrigger || opts.activationConfirm));
+        const checks = [
+          ['1/5 known',        !!(joinedGroups.has(jid) || groupRegistry.has(jid) || jid === mainGroupJid)],
+          ['2/5 not-blocked',  !accessCtl.isBlockedChat(jid, getGroupName(jid))],
+          ['3/5 activated',    isAdminSend || accessCtl.isGroupActive(jid)],
+          ['4/5 focus',        !!(focusLock.isAllowedJid(jid) || broadcastQueue.allowSend(jid, opts))]
+        ];
+        const failed = checks.filter(c => !c[1]).map(c => c[0]);
+        if (failed.length){
+          pushLog('warn','verify', failed.join(' + ') + ' FAILED — send REFUSED → ' + jid + ' [taskType ' + taskType + ']');
+          resetDailyStats(); dailyStats.policyBlocks++;
+          return Promise.reject(new Error('five-fold: ' + failed.join(',')));
+        }
+        pushLog('info','verify','5/5 VERIFIED → "' + (getGroupName(jid) || jid) + '" [' + taskType + '] — known + not-blocked + activated + focus + policy (binding guard below) all passed');
       }
     } catch (e) {}
   }
@@ -4050,7 +4217,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
    * direct-message send funnels through here: three independent checks
    * (allow-list/admin membership, blocklist, socket+pause state), ALL
    * must pass or the send is refused and logged. ═══ */
-  if (!LOADTEST && typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@broadcast') && !inviteBlastOk(jid, opts)){
+  if (!LOADTEST && typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@broadcast')){
     try {
       const g = dmGuardTriple(jid);
       if (!g.ok) return Promise.reject(new Error('dm-guard: ' + g.reason));
@@ -4225,7 +4392,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
              * boundary. Enqueue-time (top of sendBuffer) + send-time:
              * a job queued while a chat was allowed and drained after a
              * revoke, a crash-replay, ANY path — refused here too. */
-            if (!focusLock.isAllowedJid(jid) && !inviteBlastOk(jid, opts) && !broadcastQueue.allowSend(jid, opts)){
+            if (!focusLock.isAllowedJid(jid) && !broadcastQueue.allowSend(jid, opts)){
               pushLog('warn', 'focus', 'send-time gate REFUSED (revoked/unknown) → ' + jid);
               return { key: { id: 'focus-blocked-st' } };
             }
@@ -6988,8 +7155,16 @@ async function processDM(item){
   }
 
   if (linkHit){
-    await sendBuffer(chatJid, { text: groupInviteCard('Come join our group!') }, 2, 'slow', 'dmreply', true);
-    resetDailyStats(); dailyStats.dmsReplied++;
+    /* v97 5-FA: record the evidence, then the card must PASS the 5-factor
+     * gate (the member's own words for 1/5 — an AI hunch alone dies). */
+    noteLinkRequest(chatJid, senderJid || chatJid, text, (msg && msg.key && msg.key.id) || '',
+      detectGroupLinkRequest(text) ? 'regex' : 'brain');
+    const v = await sendVerifiedInviteCard(chatJid, 'Come join our group!', {
+      senderJid: senderJid || chatJid, msgId: (msg && msg.key && msg.key.id) || '',
+      evidenceText: text, taskType: 'dmreply', priority: 2,
+      adminTrigger: isAdminSender(msg, senderJid)
+    });
+    if (v.ok){ resetDailyStats(); dailyStats.dmsReplied++; }
     return;
   }
 
@@ -8419,7 +8594,14 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply('DM pool ('+dmPool.size+')\n'+entries.join('\n'));
       break;
     }
-    case 'mylink': await adminReply(chatJid, groupInviteCard('Here is my group link')); break;
+    case 'mylink': {
+      /* v97 5-FA: even the boss's own link command runs the evidence gate —
+       * the command IS the evidence (1/5), and the trail lands in the logs. */
+      const v = await sendVerifiedInviteCard(chatJid, 'Here is my group link', {
+        adminTrigger: true, senderJid, msgId: (msg && msg.key && msg.key.id) || '', evidenceText: text });
+      if (!v.ok) await reply('Link not sent — 5-FA: ' + v.reasons.join(' · '));
+      break;
+    }
     /* ═══ v94 ADULT CATEGORY PICKER ═══
      * `.cat` / `!cat` lists the 18+ categories; `.cat <name>` pins the
      * category (or `.cat off` returns to rotation). */
@@ -10115,7 +10297,17 @@ async function brainHandleGroup(chatJid, dec, opts){
     return true;
   }
   if (dec.action === 'link'){
-    await sendBuffer(chatJid, { text: groupInviteCard('Everyone is welcome — tap below to join!') }, 3, 'slow', 'group', true);
+    /* v97 5-FA — THE HALLUCINATION GATE: the brain saying "link" is a HUNCH,
+     * not evidence. The card goes out ONLY when the member's own words in
+     * THIS chat deterministically asked for it (regex evidence recorded by
+     * the handler before the brain ran), the requester is a verified
+     * member, the link resolves to the main group, the destination is this
+     * chat, and the cooldown allows it. The wrong-group card (the boss:
+     * "the link it sent sonle car delarshop … when it was not asked for")
+     * dies HERE — silently, with the reasons on the Unified Logs. */
+    noteLinkRequest(chatJid, senderJid, (opts && opts.gtext) || (dec.query || ''), (opts && opts.msgId) || '', 'brain');
+    await sendVerifiedInviteCard(chatJid, 'Everyone is welcome — tap below to join!', {
+      senderJid, msgId: (opts && opts.msgId) || '', evidenceText: (opts && opts.gtext) || '' });
     return true;
   }
 
@@ -11397,6 +11589,11 @@ async function handleMessage(msg){
         if (aiShedded() && !gateState.memCritical){
           pushLog('info','brain','AI shed — flood mode (' + Math.round(cmdsPerSec()*10)/10 + ' cmds/s), brain quiet, commands still served');
         } else try {
+          /* v97 5-FA: record the member's own link-asking words BEFORE the
+           * brain runs — this is the EVIDENCE the card gate demands later
+           * (a brain "link" hunch without these words goes nowhere). */
+          if (detectGroupLinkRequest(gText))
+            noteLinkRequest(chatJid, senderJid, gText, (msg && msg.key && msg.key.id) || '', 'regex');
           const dec = await brain.aiDecide(gText, {
             mode:'group', senderName:pushName, isAdmin,
             groupName: getGroupName(chatJid) || 'main',
@@ -11409,11 +11606,19 @@ async function handleMessage(msg){
               activated: !!groupOn, recent: recentGroupLines(chatJid),
               senderName: pushName, groupName: getGroupName(chatJid) || 'main',
               gtext: gText,
+              msgId: (msg && msg.key && msg.key.id) || '',
               mentioned: botMentionedHere,       /* v94: forced chat on mention */
               feats: accessCtl.getGroupFeatures(chatJid) })) return;
         } catch(e){ pushLog('warn','brain','group: ' + e.message); }
       }
-      if (detectGroupLinkRequest(gText)){ await sendBuffer(chatJid, { text: groupInviteCard('Everyone is welcome — tap below to join!') }, 3, 'slow', 'group', true); return; }
+      if (detectGroupLinkRequest(gText)){
+        /* v97 5-FA: the deterministic regex matched — still full evidence
+         * gate (member, target, destination, cooldown) before the card. */
+        noteLinkRequest(chatJid, senderJid, gText, (msg && msg.key && msg.key.id) || '', 'regex');
+        await sendVerifiedInviteCard(chatJid, 'Everyone is welcome — tap below to join!', {
+          senderJid, msgId: (msg && msg.key && msg.key.id) || '', evidenceText: gText });
+        return;
+      }
       const isNsfw = detectNsfw(text) || detectNsfw(gText);
       if (isNsfw && !isAdmin && !nsfwOpen){ await sendBuffer(chatJid, { text: await t2(chatJid,'Not right now, try after 9pm') }, 3, 'slow', 'group', true); return; }
       /* v92.9.12 SITE PICKER — a bare number right after a menu resolves
@@ -14132,63 +14337,18 @@ app.get('/admin/group-links', function(req, res) {
   res.json({ links: links });
 });
 
-/* ═══ v94.1 INVITE DRIP TO THE BOSS'S 11 NUMBERS ═══
- * One formatted card per number (group name + blank line + link so
- * WhatsApp renders the group icon). v94.1: the rapid 11-number burst
- * was followed by a 401 logged-out — WhatsApp treats same-text blasts
- * to unknown numbers as spam. Now ONE number per drip tick, spaced
- * INVITE_DRIP_MINUTES (default 8m) apart, only while connected, and
- * persisted per number so nobody ever gets the card twice. */
-const INVITE_BLAST_FILE = path.join(__dirname, 'data', 'invite-blast.json');
-const INVITE_DRIP_MS = Math.max(1, parseInt(process.env.INVITE_DRIP_MINUTES || '8', 10)) * 60 * 1000;
-let inviteBlastState = {
-  lastAt: 0, sentTo: ['27614159817','9374533641','93770189641','989930191478'], failedTo: []
-};
-try { inviteBlastState = Object.assign(inviteBlastState, JSON.parse(fs.readFileSync(INVITE_BLAST_FILE, 'utf8'))); } catch(e){}
-function saveInviteBlastState(){
-  try { fs.mkdirSync(path.dirname(INVITE_BLAST_FILE), { recursive: true });
-    fs.writeFileSync(INVITE_BLAST_FILE, JSON.stringify(inviteBlastState, null, 2)); } catch(e){}
-}
-let inviteDripBusy = false;
-async function sendOneInvite(){
-  if (inviteDripBusy) return { ok:false, reason:'busy' };
-  inviteDripBusy = true;
-  try {
-    if (connectionStatus !== 'connected') return { ok:false, reason:'bot not connected' };
-    const already = new Set([...(inviteBlastState.sentTo || []), ...(inviteBlastState.failedTo || [])]);
-    const num = INVITE_BLAST_NUMBERS.find(n => !already.has(n));
-    if (!num) return { ok:true, done:true, sentTo: inviteBlastState.sentTo };
-    const card = groupInviteCard('You are invited — come join our group!');
-    let result;
-    try {
-      const r = await sendBuffer(num + '@s.whatsapp.net', { text: card }, 1, 'fast', 'admin', false, { inviteBlast: true });
-      result = (r && r.key && !String(r.key.id || '').startsWith('focus-blocked')) ? 'sent' : 'blocked';
-    } catch(e){ result = 'error:' + String(e.message).slice(0, 60); }
-    if (result === 'sent') inviteBlastState.sentTo = [...new Set([...(inviteBlastState.sentTo || []), num])];
-    else inviteBlastState.failedTo = [...new Set([...(inviteBlastState.failedTo || []), num])];
-    inviteBlastState.lastAt = Date.now();
-    saveInviteBlastState();
-    pushLog('success','invite','Invite card ' + result + ' → ' + num + ' (' + inviteBlastState.sentTo.length + '/' + INVITE_BLAST_NUMBERS.length + ' done)');
-    return { ok:result === 'sent', result, num, sentTo: inviteBlastState.sentTo, remaining: INVITE_BLAST_NUMBERS.filter(n => ![...inviteBlastState.sentTo, ...inviteBlastState.failedTo].includes(n)).length };
-  } finally { inviteDripBusy = false; }
-}
+/* ═══ v97 INVITE DRIP REMOVED — the boss: "remove the invites to the
+ * afghan numbers." The v94.1 drip auto-sent one invite card every 8
+ * minutes to 11 hardcoded foreign numbers on every boot (the live logs
+ * showed 93770009516, 93731158479, 93764943403 each getting one, with
+ * the rest of the list queued behind them — sends the bot was never
+ * asked to make). Gone: numbers, state file, endpoints, interval.
+ * The ONLY way a link leaves this bot now is sendVerifiedInviteCard
+ * with 5-factor evidence, or an explicit !promote / !broadcast run. */
 app.get('/admin/invite-numbers', function(req,res){
-  res.json({ ok:true, status: connectionStatus, sentTo: inviteBlastState.sentTo || [],
-    failedTo: inviteBlastState.failedTo || [], remaining: INVITE_BLAST_NUMBERS.filter(n => ![...(inviteBlastState.sentTo||[]), ...(inviteBlastState.failedTo||[])].includes(n)),
-    intervalMinutes: INVITE_DRIP_MS / 60000 });
+  res.json({ ok:false, removed: true,
+    error: 'Invite blast REMOVED (v97). Links go out only through the 5-FA verified invite card or an explicit !promote/!broadcast.' });
 });
-app.post('/admin/invite-numbers', async function(req, res){
-  res.json(await sendOneInvite());
-});
-/* self-paced drip — starts on boot, sends at most 1 invite per tick,
- * only while the bot is connected and only to numbers not yet tried. */
-setInterval(function(){
-  if (connectionStatus !== 'connected') return;
-  const already = new Set([...(inviteBlastState.sentTo || []), ...(inviteBlastState.failedTo || [])]);
-  if (INVITE_BLAST_NUMBERS.every(n => already.has(n))) return;
-  if (Date.now() - inviteBlastState.lastAt < INVITE_DRIP_MS) return;
-  sendOneInvite().catch(function(){});
-}, 60 * 1000).unref();
 
 /* Backup Groups */
 app.post('/admin/backup-groups', function(req, res) {

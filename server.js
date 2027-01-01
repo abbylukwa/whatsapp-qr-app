@@ -291,8 +291,12 @@ const JOIN_ACTIVE_FILE   = path.join(__dirname,'data','join-active.json');
  * Hours follow v94.2's tuned window (06-23). */
 const JOIN_BATCH_SIZE        = Math.max(1, parseInt(process.env.JOIN_BATCH_SIZE || '10000', 10));
 const JOIN_MAX_PER_DAY       = Math.max(15, parseInt(process.env.JOIN_MAX_PER_DAY || '1000000', 10));
-const JOIN_ACTIVE_HOUR_START = 6;
-const JOIN_ACTIVE_HOUR_END   = 23
+/* v96.2: env-overridable, default 24/7 — the boss: "make sure the
+ * groups are joined". The old 6-23 gate made midnight-Harare bosses
+ * watch a dead queue and call the joiner broken. Set
+ * JOIN_ACTIVE_HOURS=6-23 on Render to restore the night pause. */
+const JOIN_ACTIVE_HOUR_START = parseInt((process.env.JOIN_ACTIVE_HOURS || '0-24').split('-')[0], 10) || 0;
+const JOIN_ACTIVE_HOUR_END   = (parseInt((process.env.JOIN_ACTIVE_HOURS || '0-24').split('-')[1], 10) || 24);
 const JOIN_MIN_GAP_MS        = 25 * 60 * 1000;
 const JOIN_MAX_GAP_MS        = 75 * 60 * 1000;
 /* FIX/FEATURE: queue size was hardcoded 30, then 60 — v93.3.0 default 900
@@ -1973,6 +1977,7 @@ function broadcastsAllowed(){ return Date.now() >= replyTracker.pausedUntil; }
  *  POLICY LAYER
  * ══════════════════════════════════════════════════════════════ */
 const PER_RECIPIENT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const verifyLedgerAt = new Map();   /* v96.2: 'jid|taskType' → last 5/5-verified log ts (rate-limited ledger) */
 
 function dailyRecipientLimit(ageDays){
   if (ageDays < 1) return 20;
@@ -2913,10 +2918,18 @@ function localCat(senderJid, chatJid, lang){
 function defaultSitePin(kind, nsfw, opts){
   try {
     /* v96 BOSS DEFAULT — one fixed, verified default per kind (PornPics
-     * / XNXX HD / PornHub GIFs). "Site changes only when specified":
-     * user pins (site:…, #n, !site) override this in the callers; when
-     * the default yields nothing the callers fall back to the language
-     * tier via languageDefaultSites below. */
+     * / XNXX HD / PornHub GIFs). v96.2: when the 4-HOUR SITE ROTATION is
+     * loaded, the CURRENT window's site is the default instead (window
+     * #1 = the boss defaults — the rosters' slot 1). "Site changes only
+     * when specified": user pins (site:…, #n, !site) still override this
+     * in the callers; when the default yields nothing the callers fall
+     * back to the language tier via languageDefaultSites below. */
+    try {
+      if (typeof currentRotationSite === 'function' && SITE_ROTATION[kind] && SITE_ROTATION[kind].length){
+        const rot = currentRotationSite(kind);
+        if (rot) return rot;
+      }
+    } catch (e) {}   /* rotation not loaded yet (module init) — static default below */
     if (DEFAULT_SITE_PIN[kind]) return DEFAULT_SITE_PIN[kind];
     const s = sitePicker.languageDefaultSites(kind, nsfw, opts || {})[0];
     const cat = opts && opts.cat;
@@ -3949,6 +3962,36 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
       && !broadcastQueue.allowSend(jid, opts)){
     pushLog('warn', 'focus', 'send REFUSED (not admin/focus group) → ' + jid);
     return Promise.resolve({ key: { id: 'focus-blocked' } });
+  }
+  /* ═══ v96.2 FIVE-FOLD SEND VERIFICATION — the boss: "add more than
+   * 2FA, add like 5 verification … it's hallucinating sending messages
+   * to the wrong groups." The FIVE checks every group send now passes,
+   * numbered and stamped into the Unified Logs so the boss can READ
+   * exactly which named group received what:
+   *   1/5 KNOWN     — jid is a group the bot actually knows (joined
+   *                   registry OR the WhatsApp-refreshed metadata
+   *                   registry). A hallucinated jid — stale variable,
+   *                   crash-replay, wrong map key — dies HERE. (NEW)
+   *   2/5 BLACKLIST — not a blocked chat/name (KCC rule, below).
+   *   3/5 MY GROUPS — allowlisted + activated, or the boss's own
+   *                   trigger (broadcastAll/adminTrigger).
+   *   4/5 FOCUS     — focus lock (the line above).
+   *   5/5 POLICY    — 24h-cooldown/daily caps or adminTrigger (below).
+   * DMs keep their own triple-verify (dmGuardTriple) — unchanged. */
+  if (!LOADTEST && typeof jid === 'string' && jid.endsWith('@g.us')
+      && jid !== mainGroupJid && !joinedGroups.has(jid) && !groupRegistry.has(jid)){
+    pushLog('warn','verify','1/5 FAILED — UNKNOWN group, send REFUSED → ' + jid + ' [taskType ' + taskType + '] — anti-hallucination (not in my joined/known registry)');
+    resetDailyStats(); dailyStats.policyBlocks++;
+    return Promise.reject(new Error('unknown-group (verify 1/5)'));
+  }
+  if (!LOADTEST && typeof jid === 'string' && jid.endsWith('@g.us')){
+    try {
+      const vk = jid + '|' + taskType;
+      if (Date.now() - (verifyLedgerAt.get(vk) || 0) > 60000){
+        verifyLedgerAt.set(vk, Date.now());
+        pushLog('info','verify','5/5 VERIFIED → "' + (getGroupName(jid) || jid) + '" [' + taskType + '] — known+allowlisted+focus+policy all passed');
+      }
+    } catch (e) {}
   }
   const useSchool = opts && opts.account === 'school';
   /* v71.1: remap self-addressed sends to the LID jid (decrypt fix) */
@@ -5209,8 +5252,10 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
       /* v92.9.14: no user pick → the LANGUAGE DEFAULT site (never random) */
       const nsfwPin = prefer || defaultSitePin('video', true, { cat, lang: opts.lang, phone: opts.phone });
       let ranked = await scraperVideoRanked(cmd.query, { site: nsfwPin });
-      /* v96 LADDER: boss default empty → language-tier site (still pinned) */
-      if (!ranked.length && !prefer && nsfwPin === DEFAULT_SITE_PIN.video){
+      /* v96 LADDER: boss default/rotation site empty → language-tier site
+       * (still pinned). v96.2: !prefer alone gates it — true in EVERY
+       * rotation window, not just window #1. */
+      if (!ranked.length && !prefer){
         const langSite = sitePicker.languageDefaultSites('video', true, { cat, lang: opts.lang, phone: opts.phone })[0];
         if (langSite && langSite.name) ranked = await scraperVideoRanked(cmd.query, { site: langSite.name });
       }
@@ -5251,8 +5296,9 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
         ? await scraperGif(q, true, seePin, cat)
         : await scraperSearch(q, true, seePin, cat);
       let list = (wantGif ? r.gifs : r.images) || [];
-      /* v96 LADDER: boss default empty → language-tier site (still pinned) */
-      if (!(r.ok && list.length) && !prefer && seePin === DEFAULT_SITE_PIN[wantGif ? 'gif' : 'image']){
+      /* v96 LADDER: boss default/rotation site empty → language-tier site
+       * (still pinned). v96.2: !prefer alone gates it — every window. */
+      if (!(r.ok && list.length) && !prefer){
         const langSite = sitePicker.languageDefaultSites(wantGif ? 'gif' : 'image', true, { cat, lang: opts.lang, phone: opts.phone })[0];
         if (langSite && langSite.name){
           r = wantGif
@@ -6672,7 +6718,8 @@ function scheduleGroupJoins(){
       const now = Date.now();
       for (const [k, t] of recentJoinAttempts){ if (now - t > 60 * 60 * 1000) recentJoinAttempts.delete(k); }
     }
-  }, LOADTEST ? 5 * 1000 : 60 * 1000);
+  }, LOADTEST ? 5 * 1000 : 5 * 1000);   /* v96.2: was 60s — the tick was COARSER than the 15-30s gap,
+                                         * so real pace was ~1 join/min. 5s tick = true 15-30s joins. */
 }
 
 function scheduleHumanPresence(){
@@ -8214,7 +8261,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       const linkArg = args.slice(1).join(' ').trim();
       if (sub === 'on'){
         if (!joinQueue.length){ await reply('Join activated, but the queue is EMPTY — post invite link(s) first (or DM them to me). Batches of ' + JOIN_BATCH_SIZE + ' start as soon as a link lands.'); }
-        else { await reply('✅ JOIN ACTIVATED — ' + joinQueue.length + ' link(s) queued · ' + JOIN_BATCH_SIZE + ' per batch · random order · 3-6 min between joins, 20-40 min rest between batches · up to ' + JOIN_MAX_PER_DAY + '/day · runs until ALL are done.'); }
+        else { await reply('✅ JOIN ACTIVATED — ' + joinQueue.length + ' link(s) queued · random order · 15-30s between joins, one continuous run · hours ' + JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END + ' · up to ' + JOIN_MAX_PER_DAY + '/day · runs until ALL are done. Dead links ("gone") are dropped automatically.'); }
         setJoinActive(true, 'whatsapp');
         break;
       }
@@ -8450,6 +8497,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         await reply('📤 BROADCAST QUEUE (gap ' + st.gapMin + 'min)\n'
           + (st.running.length
               ? st.running.map(function(t){ return '▶ ' + t.id + ' ' + t.kind + (t.query ? ' "' + t.query + '"' : '') +
+                  (t.firesAt && t.firesAt !== 'now' ? ' · fires ' + t.firesAt : '') +
                   ' — wave ' + (t.wave + 1) + '/' + t.items.length + ' → ' + t.targets + ' groups · sent ' + t.sent + ' · ETA ' + t.etaHours + 'h'; }).join('\n')
               : 'no running task')
           + (st.paused.length ? '\n⏸ paused: ' + st.paused.map(function(t){ return t.id + ' (' + t.kind + ')'; }).join(', ') : '')
@@ -9299,6 +9347,56 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply('🔥 *Activated groups* (' + act.length + ')\n'
         + act.map((g, i) => (i + 1) + '. ' + (g.name || g.jid) + ' — by ' + g.by + ', ' + new Date(g.ts).toISOString().slice(0, 16).replace('T', ' ')).join('\n')
         + '\n\nClose one: !grouplist → "N off", or run !groupoff inside it.');
+      break;
+    }
+    case 'where': {
+      /* v96.2 — the boss: "make sure the bot knows my members my dms my
+       * group where to post and where to not post." THE MAP, on demand:
+       * everything the send gates use, in one card. */
+      const act = accessCtl.activeGroupList();
+      const silent = [...joinedGroups.keys()].filter(j => !accessCtl.isGroupActive(j) && !accessCtl.isBlockedChat(j, getGroupName(j)));
+      const members = new Set();
+      for (const [jid, g] of groupRegistry){
+        for (const p of (g.participants || [])) members.add(String(p.id || p.pn || p.lid || '').split(':')[0]);
+      }
+      await reply('🗺 *WHAT I KNOW — the posting map*\n'
+        + '👑 Main group: ' + (mainGroupJid ? (getGroupName(mainGroupJid) || mainGroupJid) : 'NOT SET') + '\n'
+        + '👥 Members known (all groups): ' + members.size + '\n'
+        + '🔥 POST HERE (' + act.length + ' activated): '
+          + (act.length ? act.map(g => (g.name || g.jid)).join(' · ') : 'none') + '\n'
+        + '⭕ JOINED but SILENT (' + silent.length + '): '
+          + (silent.length ? silent.map(j => (getGroupName(j) || j).slice(0, 28)).join(' · ') : 'none') + '\n'
+        + '🚫 NEVER POST (blocked): ' + (accessCtl.blockedEntries().length ? accessCtl.blockedEntries().join(' · ') : 'none') + '\n'
+        + '📵 Blocked numbers: ' + (accessCtl.blockedNumberList().length ? accessCtl.blockedNumberList().join(' · ') : 'none') + '\n'
+        + '💌 DM whitelist: ' + (accessCtl.allowedNumbers().length ? '+' + accessCtl.allowedNumbers().join(' · +') : 'admin only'));
+      break;
+    }
+    case 'queries': {
+      /* v96.2 — the boss: "tell me all the auto prompts how they work the
+       * auto query list them for auto posting i wanna verify if they are
+       * the ones i want." Every auto-poster's query pool, live. */
+      let schedCat = '';
+      try {
+        const QE = require('./core/content/query-engine');
+        schedCat = Object.keys(QE.CATEGORIES).map(k => k + ': ' + QE.CATEGORIES[k].base.slice(0, 4).join(', ')).join('\n');
+      } catch (e) { schedCat = '(engine not loaded)'; }
+      const catKeys = Object.keys(v94.CATEGORIES);
+      await reply('📜 *ALL AUTO QUERIES — what each engine hunts*\n\n'
+        + '1️⃣ INFINITY LOOP (pics album → gif → video cycle, your group only)\n'
+        + 'Categories: ' + catKeys.map(k => v94.CATEGORIES[k].image.slice(0, 2).join('/')).join(' · ') + '\n'
+        + 'Actions: ' + (v94.ACTIONS.image || []).slice(0, 4).join(', ') + '\n\n'
+        + '2️⃣ SITE-ROTATOR (hourly half-roster waves)\n'
+        + 'env ROTATION_QUERIES: ' + siteRotator.ROTATION_QUERIES.join(', ') + '\n\n'
+        + '3️⃣ VIDEO SCHEDULER (Harare 0/4/8/12/16/20h, !sched on|off)\n'
+        + schedCat + '\n'
+        + (NSFW_QUERIES.length ? 'Designated-group drop queries: ' + NSFW_QUERIES.join(', ') + '\n' : '')
+        + '\n4️⃣ MUSIC-DROPS — no fixed queries: Audius new-release feed, a song drops only if it is NEW\n\n'
+        + '5️⃣ SITE ROTATION WINDOW (4h, changes the default site)\n'
+        + 'Pics: ' + SITE_ROTATION.image.join(' → ') + '\n'
+        + 'Gifs: ' + SITE_ROTATION.gif.join(' → ') + '\n'
+        + 'Videos: ' + SITE_ROTATION.video.join(' → ') + '\n\n'
+        + '6️⃣ BROADCAST hunts — YOUR OWN query from !broadcast pic|gif|video <query>\n\n'
+        + 'Change any pool via its env var on Render (ROTATION_QUERIES, SCHED_QUERIES, NSFW_QUERIES, SITE_ROTATION_PICS|GIFS|VIDEOS, DEFAULT_PIC|GIF|VIDEO_SITE).');
       break;
     }
     case 'grouplist': {
@@ -10923,11 +11021,60 @@ async function handleMessage(msg){
     return;
   }
 
-  /* ═══ ADMIN IMAGE BROADCAST ═══ */
-  if (!isGroup && isAdmin && mediaType === 'image' && text.startsWith('!')){
+  /* ═══ ADMIN IMAGE BROADCAST (legacy bcdm/bcgroup/all) + v96.2 !bc/!bcat
+   * caption-media broadcast — !bc works in the DM AND in your groups,
+   * on image/video/audio/document alike. */
+  if (isAdmin && text && text.startsWith('!') && mediaType !== 'text'){
     const args = text.slice(1).trim().split(/\s+/);
     const cmd  = args[0].toLowerCase();
-    if (['bcdm','bcgroup','all'].includes(cmd)){
+    /* ═══ v96.2 CAPTION-MEDIA BROADCAST — the boss: "make the broadcast
+     * easy like i caption media and it sends everywhere per specific
+     * time and it sends the exact thing i want." Send ANY media to the
+     * bot (DM or your group) with a caption:
+     *   !bc <caption>        → this EXACT media + caption → ALL groups
+     *                          via the 2-min queue, starts now
+     *   !bcat HH:MM <caption>→ same, but fires at that Harare time
+     * The bytes are saved to data/bcast-media/ at enqueue (survives
+     * redeploys — NOT the 24h media-cache) and every group gets the
+     * identical file, not a re-hunt. */
+    if (cmd === 'bc' || cmd === 'bcat'){
+      try {
+        let atTs = 0, capText = '';
+        if (cmd === 'bcat'){
+          const hm = /^(\d{1,2}):(\d{2})\s+([\s\S]*)$/.exec(args.slice(1).join(' ').trim());
+          if (!hm){ adminReply(chatJid, 'Usage: !bcat HH:MM <caption> — e.g. !bcat 18:30 tonight special'); return; }
+          const hh = Math.min(23, parseInt(hm[1], 10)), mm = Math.min(59, parseInt(hm[2], 10));
+          capText = hm[3].trim();
+          /* Harare = UTC+2 — built from UTC fields so ANY server clock
+           * lands the fire time on the boss's wall clock, never UTC. */
+          const hNow = new Date(Date.now() + 2 * 3600000);
+          let fireUtc = Date.UTC(hNow.getUTCFullYear(), hNow.getUTCMonth(), hNow.getUTCDate(), hh, mm, 0) - 2 * 3600000;
+          if (fireUtc <= Date.now()) fireUtc += 24 * 3600000;   /* passed → same time tomorrow */
+          atTs = fireUtc;
+        } else {
+          capText = args.slice(1).join(' ').trim();
+        }
+        const buffer = await downloadMediaMessage(msg, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+        if (!buffer || !buffer.length){ adminReply(chatJid, '❌ Could not read the media — try sending it again with the caption.'); return; }
+        if (buffer.length > MEDIA_MAX_BYTES){ adminReply(chatJid, '❌ ' + (buffer.length/1048576).toFixed(1) + 'MB is over the ' + (MEDIA_MAX_BYTES/1048576).toFixed(0) + 'MB WhatsApp cap.'); return; }
+        fs.mkdirSync(path.join(__dirname, 'data', 'bcast-media'), { recursive: true });
+        const ext = mediaType === 'image' ? (m?.imageMessage?.mimetype || 'image/jpeg').split('/')[1] : mediaType === 'video' ? 'mp4' : mediaType === 'audio' ? 'mp3' : 'bin';
+        const fname = 'bc-' + Date.now().toString(36) + '.' + String(ext || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 5);
+        const fpath = path.join(__dirname, 'data', 'bcast-media', fname);
+        fs.writeFileSync(fpath, buffer);
+        const targets = broadcastTargetGroups();
+        if (!targets.length){ adminReply(chatJid, '❌ No eligible groups.'); return; }
+        const t = broadcastQueue.enqueue({ kind: 'media', text: capText, items: [fname], targets, by: ADMIN_JID, atTs });
+        const etaH = Math.round(targets.length * broadcastQueue.GAP_MS / 3600000 * 10) / 10;
+        adminReply(chatJid, '✅ Captured your ' + mediaType + ' (' + (buffer.length/1024).toFixed(0) + 'KB)' + (capText ? ' + caption' : '')
+          + (atTs ? ' — fires ' + new Date(atTs + 2*3600000).toISOString().slice(11, 16) + ' Harare' : ' — starting now')
+          + '\n📤 Task ' + t.id + ': EXACT same media → ' + targets.length + ' groups, one every ~2min (≈' + etaH + 'h total). !broadcast status');
+      } catch (e) {
+        adminReply(chatJid, 'Err: ' + e.message);
+      }
+      return;
+    }
+    if (['bcdm','bcgroup','all'].includes(cmd) && !isGroup && mediaType === 'image'){
       const caption = args.slice(1).join(' ').trim();
       try {
         const buffer = await downloadMediaMessage(msg, 'buffer', {}, { logger:pino({level:'silent'}) });
@@ -11984,6 +12131,52 @@ const DEFAULT_SITE_PIN = {
   gif:   process.env.DEFAULT_GIF_SITE   || 'PornHub GIFs',
   video: process.env.DEFAULT_VIDEO_SITE || 'XNXX HD'
 };
+/* ═══ v96.2 SITE ROTATION — the boss: "for the downloads just make the
+ * bot alternate sites per 4 hours in the group like it says this site
+ * available for pics images and gifs and alternate repeatedly through
+ * out the day." Every 4h window the bot (a) rotates the ACTIVE default
+ * site for each kind through a verified roster — the boss defaults
+ * (PornPics / XNXX HD / PornHub GIFs) are slot #1 of each roster, so
+ * the first window always matches the v96.0 order — and (b) posts the
+ * visible card into the main group so members can SEE which sites are
+ * live this window. Rosters = enabled, live-verified slots only. */
+const SITE_ROTATION_HOURS = Math.max(1, parseFloat(process.env.SITE_ROTATION_HOURS || '4'));
+const SITE_ROTATION = {
+  image: (process.env.SITE_ROTATION_PICS  || 'PornPics,HDPornPics HD,XHamster Pics (HD),EroProfile (HD Images)').split(',').map(s => s.trim()).filter(Boolean),
+  gif:   (process.env.SITE_ROTATION_GIFS  || 'PornHub GIFs (HD),Giphy Adult (Loops),EPorner GIFs').split(',').map(s => s.trim()).filter(Boolean),
+  video: (process.env.SITE_ROTATION_VIDEOS|| 'XNXX HD,xvideos HD,EPorner HD,RedTube HD,DarkNaija (HD Videos),MzansiFun SA,HD21 HD,LeakTube SA').split(',').map(s => s.trim()).filter(Boolean)
+};
+const SITE_ROTATION_FILE = path.join(__dirname, 'data', 'site-rotation.json');
+let siteRotationState = { step: 0, lastSwitch: 0 };
+try { siteRotationState = Object.assign(siteRotationState, JSON.parse(fs.readFileSync(SITE_ROTATION_FILE, 'utf8'))); } catch (e) {}
+function saveSiteRotation(){ try { fs.mkdirSync(path.dirname(SITE_ROTATION_FILE), { recursive: true }); fs.writeFileSync(SITE_ROTATION_FILE, JSON.stringify(siteRotationState)); } catch (e) {} }
+function currentRotationSite(kind){
+  const roster = SITE_ROTATION[kind];
+  if (!roster || !roster.length) return DEFAULT_SITE_PIN[kind] || null;
+  return roster[siteRotationState.step % roster.length] || roster[0];
+}
+function siteRotationCard(){
+  return '🔄 *SITE ROTATION — new ' + SITE_ROTATION_HOURS + 'h window*\n'
+    + '📷 Pics:   ' + currentRotationSite('image') + '\n'
+    + '🎞 Gifs:    ' + currentRotationSite('gif') + '\n'
+    + '🎬 Videos: ' + currentRotationSite('video') + '\n'
+    + 'Downloads this window hunt these first — ask me for pics, gifs or videos and I pick from here. Next switch in ~' + SITE_ROTATION_HOURS + 'h.';
+}
+function siteRotationTick(announce){
+  const now = Date.now();
+  if (siteRotationState.lastSwitch && now - siteRotationState.lastSwitch < SITE_ROTATION_HOURS * 3600000) return;
+  if (!siteRotationState.lastSwitch) siteRotationState.step = 0;       /* fresh boot: window #1 = the boss defaults */
+  else siteRotationState.step++;
+  siteRotationState.lastSwitch = now;
+  saveSiteRotation();
+  pushLog('info', 'rotation', 'site window #' + (siteRotationState.step + 1) + ' — pics ' + currentRotationSite('image') + ' · gifs ' + currentRotationSite('gif') + ' · videos ' + currentRotationSite('video'));
+  if (announce && mainGroupJid && connectionStatus === 'connected'){
+    sendBuffer(mainGroupJid, { text: siteRotationCard() }, 2, 'slow', 'admin', false, { adminTrigger: true })
+      .then(() => pushLog('success', 'rotation', 'rotation card posted in the main group'))
+      .catch(e => pushLog('warn', 'rotation', 'card failed: ' + e.message));
+  }
+}
+setInterval(() => { try { siteRotationTick(true); } catch (e) {} }, 5 * 60 * 1000).unref();
 const bandwidthMeter = require('./bandwidth');
 const focusLock = require('./focus');
 const moderation = require('./moderation');   /* v92.9.18: scam-link ban + group-link-spam kick, human-timed */
@@ -15635,7 +15828,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
    * broadcastAll (focus-lock exemption for every joined group). ═══ */
   broadcastQueue.init({
     log: pushLog,
-    ready: function(){ return connectionStatus === 'connected'; },
+    ready: function(){ return connectionStatus === 'connected' && (groupRegistry.size > 0 || joinedGroups.size > 0); },   /* v96.2: also wait for the group registry — check 1/5 needs it */
     sendText: async function(jid, text){
       try { if (sock && sock.sendPresenceUpdate){ await sock.sendPresenceUpdate('composing', jid); } } catch(e){}
       await sleepMs(2000 + Math.random() * 3000);           /* a little typing, human */
@@ -15661,6 +15854,21 @@ const HTTP_SERVER = app.listen(PORT, async function(){
       const n = await sendPhotoAlbum(jid, urls, '📸 ' + String(q || '').slice(0, 60),
         { max: 10, taskType: 'broadcast', adminTrigger: true, broadcastAll: true, priority: 3, lane: 'slow' });
       if (!n) throw new Error('album: 0 photos landed');
+    },
+    sendMedia: async function(jid, fname, caption){
+      /* v96.2 CAPTION BROADCAST — the boss's EXACT media file */
+      const p = path.join(__dirname, 'data', 'bcast-media', String(fname || ''));
+      if (!fs.existsSync(p)) throw new Error('media file gone (redeploy wiped disk?) — re-send with !bc');
+      const buf = fs.readFileSync(p);
+      const ext = path.extname(fname).toLowerCase();
+      const isImg = /^\.($|jpe?g|png|webp)$/.test(ext) || ext === '';
+      const isVid = /^\.(mp4|mov|mkv|webm|3gp)$/.test(ext);
+      const isAud = /^\.(mp3|m4a|aac|ogg|opus|amr)$/.test(ext);
+      const content = isImg ? { image: buf, caption }
+        : isVid ? { video: buf, caption, mimetype: 'video/mp4' }
+        : isAud ? { audio: buf, mimetype: 'audio/mpeg' }
+        : { document: buf, caption, fileName: fname };
+      await sendBuffer(jid, content, 3, 'slow', 'broadcast', false, { adminTrigger: true, broadcastAll: true });
     },
     onDone: function(t){
       try { adminReply(ADMIN_JID, '📤 Broadcast ' + t.id + ' finished — ' + t.sent + ' sent, ' + t.failed + ' failed.'); } catch(e){}

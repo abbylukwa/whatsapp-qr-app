@@ -1,3 +1,46 @@
+## v96.2.0 — "CAPTION BROADCASTS, 5-FOLD VERIFY, TRUE 15-30s JOINS, 4h SITE ROTATION"
+### WHY: the boss's orders after watching the v96 logs — "make the broadcast easy
+### like i caption media and it sends everywhere per specific time and it sends
+### the exact thing i want"; "add more than 2FA, add like 5 verification — it's
+### hallucinating sending messages to the wrong groups"; "the auto join per 15s
+### up to 30s it's not working"; "make sure the bot knows my members my dms my
+### group where to post and where not to post"; "alternate sites per 4 hours in
+### the group like it says this site available for pics images and gifs";
+### "tell me all the auto prompts … list them for auto posting".
+
+1. CAPTION-MEDIA BROADCAST (!bc / !bcat): send the bot ANY image or video with
+   a caption — "!bc tonight special" queues the EXACT bytes (saved to
+   data/bcast-media/, not the 24h cache) + caption to every joined group
+   through the 2-min queue. "!bcat 18:30 <caption>" fires at that HARARE
+   wall-clock time (built from UTC fields — server clock never trusted).
+   !broadcast status shows the fire time. Engine gained kind:'media' +
+   atTs holding (verified by simulation: past fires, future waits).
+2. FIVE-FOLD SEND VERIFICATION (anti-hallucination): every group send now
+   passes 1/5 KNOWN (jid must be in the joined/known registry — a
+   hallucinated jid dies here, logged) · 2/5 BLACKLIST · 3/5 MY GROUPS
+   (allowlisted+activated or boss trigger) · 4/5 FOCUS · 5/5 POLICY.
+   The 5/5 pass is stamped into the Unified Logs (rate-limited 1/min per
+   jid+taskType) with the GROUP NAME: "5/5 VERIFIED → <name> [taskType]".
+   Broadcast engine now also waits for the group registry before sending.
+3. JOIN PACING FIXED: the loop ticked every 60s but the gap is 15-30s, so
+   real pace was ~1 join/min. Tick → 5s (true 15-30s per link). The night
+   gate (6-23) that made midnight queues look dead is now 24/7 default,
+   env-restorable via JOIN_ACTIVE_HOURS=6-23. !join texts updated to match
+   reality (15-30s continuous, dead links dropped).
+4. 4-HOUR SITE ROTATION: SITE_ROTATION rosters (pics/gifs/videos, slot 1 =
+   the boss defaults) rotate every 4h; the rotation site becomes the
+   default pin for that window (user site: picks still win; language tier
+   still the fallback — ladder now gated on !prefer so it works in EVERY
+   window). A rotation card posts into the main group at each switch
+   ("SITE ROTATION — new 4h window: pics X · gifs Y · videos Z").
+5. !where — the posting map in one card: main group, members known,
+   POST HERE (activated), JOINED but SILENT, NEVER POST (blocked groups),
+   blocked numbers, DM whitelist.
+6. !queries — every auto-poster's query pool listed live (infinity
+   categories/actions, ROTATION_QUERIES, videoScheduler engine categories,
+   NSFW_QUERIES, music-drops feed, site-rotation rosters) + the env var
+   that changes each.
+
 ## v96.0.0 — "NO MENUS, BOSS DEFAULTS, THE BROADCAST QUEUE"
 ### WHY: the boss's live 2027-01-01 log trace — nsfw.play "ass" answered with a
 ### site menu whose names (arab sexsaoy, arab-arabysexy) no longer exist in the

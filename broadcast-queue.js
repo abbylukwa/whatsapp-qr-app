@@ -104,6 +104,7 @@ function enqueue(spec){
     query: spec.query || '', count: spec.count || 0,
     items: spec.items || [],
     targets: spec.targets || [],
+    atTs: spec.atTs || 0,                                 /* v96.2 !bcat HH:MM — 0 = start now */
     status: 'running',
     wave: 0, pos: 0, sent: 0, failed: 0,
     by: spec.by || '', created: Date.now(), lastAt: 0,
@@ -144,7 +145,8 @@ function status(){
   return {
     running: running.map(t => ({ id: t.id, kind: t.kind, query: t.query, text: (t.text||'').slice(0,40),
       targets: t.targets.length, items: t.items.length, wave: t.wave, pos: t.pos,
-      sent: t.sent, failed: t.failed, etaHours: +(estMs(t) / 3600000).toFixed(1) })),
+      sent: t.sent, failed: t.failed, etaHours: +(estMs(t) / 3600000).toFixed(1),
+      firesAt: t.atTs ? new Date(t.atTs + 2 * 3600000).toISOString().slice(11, 16) + ' Harare' : 'now' })),
     paused: paused.map(t => ({ id: t.id, kind: t.kind, query: t.query, wave: t.wave, sent: t.sent })),
     done: tasks.filter(t => t.status === 'done').slice(-5).map(t => ({ id: t.id, kind: t.kind, sent: t.sent, failed: t.failed })),
     gapMin: Math.round(GAP_MS / 60000)
@@ -163,7 +165,10 @@ async function beat(){
   if (!running.length) return;
   if (deps && deps.ready && !deps.ready()) return;   /* WhatsApp not connected yet — never burn a cell */
   const now = Date.now();
-  for (const t of running){
+  /* v96.2 SCHEDULED TASKS (!bcat HH:MM): hold until the boss's time */
+  const due = running.filter(t => !t.atTs || now >= t.atTs);
+  if (!due.length) return;
+  for (const t of due){
     if (t.lastAt && now - t.lastAt < GAP_MS) continue;   /* this task's 2-min window not up */
     await deliverNext(t);                                 /* one item for THIS task */
     return;                                               /* one send per beat globally */
@@ -180,6 +185,10 @@ async function deliverNext(t){
       try {
         if (t.kind === 'text'){
           await deps.sendText(jid, t.text);
+        } else if (t.kind === 'media'){
+          /* v96.2 CAPTION BROADCAST — the EXACT media the boss sent
+           * (file saved at enqueue), with his caption, to every group */
+          await deps.sendMedia(jid, t.items[t.wave], t.text);
         } else if (t.kind === 'album'){
           await deps.sendAlbum(jid, t.items[t.wave], t.query);   /* items[wave] = the whole album array */
         } else {

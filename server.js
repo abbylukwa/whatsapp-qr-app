@@ -931,7 +931,7 @@ function pushLiveMessage(entry){
  * picture (connection state, counters, last 150 verdicts). The live panel
  * also shows a system line when messages arrive undecryptable or get
  * focus-locked, so deafness is never silent again. */
-const INBOUND_TRACE_MAX = 150;
+const INBOUND_TRACE_MAX = 400;
 const inboundTrace = [];
 const inboundCounts = { upserts:0, real:0, stubs:0, undecryptable:0, drops:{}, lastUpsertAt:0, lastRealAt:0 };
 function traceInbound(chat, from, verdict, extra){
@@ -8465,7 +8465,17 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         'Breakdown: ' + (Object.keys(s.breakdown).length ? Object.entries(s.breakdown).map(([k2,v2]) => k2 + ' ' + v2).join(' · ') : 'none yet'));
       break;
     }
-    case 'ping': await reply(`Pong!\nStatus: ${connectionStatus}\nUptime: ${Math.floor((Date.now()-botStartTime)/1000)}s`); break;
+    case 'ping': {
+      /* v102.2: PING now also authorizes the deaf-heal re-pair when the
+       * main-group alarm is at stage 3 (waiting for the boss's go). */
+      if (mainDeafPingAuthorized()){
+        await reply('🔧 PING received — wiping the stale session and rebooting with a fresh QR. Scan the panel card in ~5s; ask members to re-send whatever I missed while deaf.');
+      } else {
+        const mainAgeS = Math.round((Date.now() - mainDeaf.lastMainUpsertAt) / 1000);
+        await reply(`Pong!\nStatus: ${connectionStatus}\nUptime: ${Math.floor((Date.now()-botStartTime)/1000)}s\nMAIN monitor: last event ${mainAgeS}s ago · alarm stage ${mainDeaf.stage}/3`);
+      }
+      break;
+    }
     /* ═══ MULTI-PLATFORM COMMANDS — Facebook, YouTube, Twitter, TikTok ═══ */
     case 'fb': case 'facebook': {
       const fbAction = (args[1] || 'status').toLowerCase();
@@ -11023,6 +11033,13 @@ async function handleMessage(msg){
 
   const chatJid = msg.key?.remoteJid;
   if (!chatJid) return;
+  /* v102.2 DEAF-ALARM feed — every MAIN upsert that is not my own echo
+   * proves the chat still delivers; echoes (fromMe) do not count. */
+  if (chatJid === mainGroupJid){
+    if (!msg.key.fromMe) noteMainUpsert(msg);
+  } else {
+    global._lastOtherUpsertAt = Date.now();
+  }
   /* ═══ v93.0 DM BLACKOUT — the boss: "all dms are ignored no matter
    * what." Every private chat dies HERE, before the flood gate, before
    * any read receipt, any AI byte, any command. The bot only lives in
@@ -11261,15 +11278,17 @@ async function handleMessage(msg){
   accountStats.groups.in++;     // v68: per-account counter (two connections, handled differently)
 
   const rawMsg = msg.message;
-  if (!rawMsg) return;
-  if (rawMsg.protocolMessage) return;
-  if (rawMsg.senderKeyDistributionMessage) return;
-  if (rawMsg.reactionMessage) return;
-  if (rawMsg.pollUpdateMessage) return;
-  if (rawMsg.pollCreationMessage) return;
-  if (rawMsg.pollCreationMessageV2) return;
-  if (rawMsg.pollCreationMessageV3) return;
-  if (rawMsg.stickerMessage) return;
+  /* v102.2: NONE of these can vanish without a trace anymore — the boss
+   * watched a deaf bot whose inbound trace showed nothing at all. */
+  if (!rawMsg){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:no-body', 'no message payload'); return; }
+  if (rawMsg.protocolMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:protocol', 'signal message (revoke/ephemeral)'); return; }
+  if (rawMsg.senderKeyDistributionMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:skdm', 'sender-key distribution'); return; }
+  if (rawMsg.reactionMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:reaction', 'member reaction'); return; }
+  if (rawMsg.pollUpdateMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:poll-update', 'poll vote'); return; }
+  if (rawMsg.pollCreationMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:poll', 'poll creation'); return; }
+  if (rawMsg.pollCreationMessageV2){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:poll', 'poll creation v2'); return; }
+  if (rawMsg.pollCreationMessageV3){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:poll', 'poll creation v3'); return; }
+  if (rawMsg.stickerMessage){ traceInbound(chatJid, (msg.key.participant || chatJid), 'drop:sticker', 'sticker (no handler)'); return; }
   if (msg.messageStubType){
     /* v92.5 BAD-MAC VISIBILITY: messages that arrive encrypted with keys
      * this session does not have (sent while the service was ASLEEP —
@@ -12834,6 +12853,169 @@ function adminAccountSock(){
   /* v92: single account — the school monitor is GONE (boss request) */
   if (sock && connectionStatus === 'connected') return { S: sock, account:'groups' };
   return { S: null, account: null };
+}
+/* ══════════════════════════════════════════════════════════════
+ * v102.2 MAIN-GROUP DEAF ALARM + AUTO-HEAL — the boss: "now its not
+ * even responding to my group messages all members or even the admin
+ * cant download in the group." Found live at v102.0.0: the socket was
+ * PERFECT (other groups, newsletters, DMs all delivered; sends to MAIN
+ * succeeded) but the MAIN chat delivered ZERO member texts for hours —
+ * no drop verdict, no Bad-MAC, nothing. A full in-process reconnect
+ * (fresh socket, same session) did NOT restore delivery. That profile
+ * = WhatsApp stopped serving ONE chat to this device until the session
+ * is re-registered (re-pair). v92.9.37's storm-heal cannot see it: it
+ * needs ≥3 undecryptable stubs, and this failure produces none.
+ *
+ * THE ALARM — a silent MAIN chat only means something when the socket
+ * is otherwise busy, so every check requires recent OTHER-chat traffic.
+ * Ladder (each step once per episode, admin texted at every step, any
+ * real MAIN upsert resets everything):
+ *   R1  receipts  — presence + readMessages sweep + membership check
+ *                   (if the bot was KICKED it re-joins via the invite)
+ *   R2  reconnect — full in-process socket restart (creds kept, no QR)
+ *   R3  ask boss  — DM: reply PING to authorize the wipe
+ *   R4  re-pair   — v92.9.28 wipe + fresh QR (auto after 30min deaf or
+ *                   on the boss's PING, max once per 12h)
+ * ══════════════════════════════════════════════════════════════ */
+const MAIN_DEAF_MIN_MS     = 8 * 60 * 1000;
+const MAIN_DEAF_R2_MS      = 2 * 60 * 1000;
+const MAIN_DEAF_R3_MS      = 4 * 60 * 1000;
+const MAIN_DEAF_AUTO_MS    = 30 * 60 * 1000;
+const MAIN_REPAIR_COOLDOWN = 12 * 60 * 60 * 1000;
+const mainDeaf = {
+  lastMainUpsertAt: Date.now(), recentKeys: [],
+  stage: 0, stageAt: 0, deafSince: 0, lastRepairAt: 0
+};
+function noteMainUpsert(msg){
+  try {
+    mainDeaf.lastMainUpsertAt = Date.now();
+    if (msg && msg.key && msg.key.id){
+      mainDeaf.recentKeys.push(msg.key);
+      if (mainDeaf.recentKeys.length > 25) mainDeaf.recentKeys.shift();
+    }
+    if (mainDeaf.stage > 0){
+      mainDeaf.stage = 0; mainDeaf.deafSince = 0;
+      pushLog('success','deaf-alarm','MAIN chat delivered again — deaf alarm reset, heal ladder cleared.');
+    }
+  } catch(_e){}
+}
+function mainDeafNotify(text){
+  const t = String(text || '');
+  try {
+    const { S } = adminAccountSock();
+    if (S && S.sendMessage) S.sendMessage(ADMIN_JID, { text: t.slice(0, 1200) }).catch(function(){});
+  } catch(_e){}
+  pushLog('warn','deaf-alarm', (t.split('\n')[0] || '').slice(0, 180));
+}
+async function mainDeafMembershipCheck(S){
+  try {
+    const meta = await S.groupMetadata(mainGroupJid);
+    const parts = (meta && meta.participants) || [];
+    const bn = String(botNumber || '°'), bl = String(botLid || '°');
+    const inGroup = parts.some(function(p){
+      const id = String((p && p.id) || '');
+      return (bn !== '°' && id.indexOf(bn) === 0) || (bl !== '°' && id.indexOf(bl) === 0);
+    });
+    if (!inGroup){
+      pushLog('error','deaf-alarm','MAIN metadata says I am NOT a member — rejoining via the pinned invite link.');
+      try {
+        await S.groupAcceptInvite(focusLock.resolveInviteCode());
+        mainDeafNotify('🔁 I was OUTSIDE the main group (kicked/left) — re-joined via the invite link. Watching for member messages now.');
+      } catch(e){ pushLog('warn','deaf-alarm','rejoin failed: ' + e.message); }
+      return 'rejoined';
+    }
+    pushLog('info','deaf-alarm','MAIN membership confirmed (' + parts.length + ' participants) — I am in the group; the server is just not delivering.');
+    return 'member';
+  } catch(e){ pushLog('warn','deaf-alarm','MAIN metadata check failed: ' + e.message); return 'unknown'; }
+}
+async function mainDeafRepair(reason){
+  const now = Date.now();
+  if (now - mainDeaf.lastRepairAt < MAIN_REPAIR_COOLDOWN){ pushLog('info','deaf-alarm','re-pair skipped — cooldown active'); return; }
+  mainDeaf.lastRepairAt = now;
+  mainDeafNotify('⚠️ MAIN group is still DEAF (' + reason + ') — no member message delivered while everything else works.\n\nI am wiping the stale session and showing a FRESH QR on the panel right now. ONE scan:\n1. Open ' + (SELF_KEEPALIVE_URL || 'the panel URL') + '/admin\n2. WhatsApp (bot phone) → Linked devices → Link a device → scan\n\nMessages sent while I was deaf are lost — ask the members to send them again after the scan.');
+  pushLog('error','deaf-alarm','SELF-HEAL: wiping stale session (reason: ' + reason + ') — fresh QR in 2s.');
+  try { fs.renameSync(AUTH_FOLDER, AUTH_FOLDER + '.bak-' + new Date().toISOString().replace(/[:.]/g,'-').slice(0,19)); }
+  catch (e) { try { fs.rmSync(AUTH_FOLDER, { recursive:true, force:true }); } catch (e2) {} }
+  try { fs.mkdirSync(path.join(__dirname, 'data'), { recursive:true }); fs.writeFileSync(path.join(__dirname, 'data', 'FRESH_REQUIRED'), 'mainDeaf ' + new Date().toISOString()); } catch (e) {}
+  try { sessionStore.markDeadSession().catch(function(){}); } catch (e) {}
+  setTimeout(function(){
+    try { sock.ev.removeAllListeners('connection.update'); } catch(e){}
+    try { sock.ev.removeAllListeners('creds.update'); } catch(e){}
+    try { sock.end(undefined); } catch(e){}
+    pushLog('warn','bot','Session wiped (main deaf-heal) — fresh QR in 2s.');
+    setTimeout(function(){ botQrCount = 0; reconnectAttempts = 0; manualDisconnect = false; connectBot(); }, 2000);
+  }, 1500);
+}
+function startMainGroupDeafAlarm(){
+  setInterval(async function(){
+    try {
+      if (LOADTEST) return;
+      if (connectionStatus !== 'connected' || !sock) return;
+      if (botPaused || Date.now() < botOfflineUntil) return;
+      if (Date.now() - (connectedAtMs || 0) < 3 * 60 * 1000) return;
+      if (!mainGroupJid) return;
+      const now = Date.now();
+      const silentFor = now - mainDeaf.lastMainUpsertAt;
+      const othersAlive = (global._lastOtherUpsertAt || 0) > 0 && (now - global._lastOtherUpsertAt) < 10 * 60 * 1000;
+      if (!othersAlive){
+        if (mainDeaf.stage > 0){ mainDeaf.stage = 0; mainDeaf.deafSince = 0; }
+        return;
+      }
+      if (silentFor < MAIN_DEAF_MIN_MS) return;
+      if (!mainDeaf.deafSince) mainDeaf.deafSince = now;
+      const { S } = adminAccountSock();
+      if (!S) return;
+      switch (mainDeaf.stage){
+        case 0: {
+          mainDeaf.stage = 1; mainDeaf.stageAt = now;
+          pushLog('warn','deaf-alarm','R1: MAIN silent ' + Math.round(silentFor/60000) + 'min while other chats deliver — receipts sweep + membership check.');
+          try { if (S.sendPresenceUpdate) await S.sendPresenceUpdate('available'); } catch(_e){}
+          try {
+            if (typeof S.readMessages === 'function' && mainDeaf.recentKeys.length){
+              await S.readMessages(mainDeaf.recentKeys.slice(-10).map(function(k){ return { key: k }; }));
+              pushLog('info','deaf-alarm','R1: sent read receipts for the last ' + Math.min(10, mainDeaf.recentKeys.length) + ' MAIN messages.');
+            }
+          } catch(e){ pushLog('warn','deaf-alarm','R1 receipts failed: ' + e.message); }
+          await mainDeafMembershipCheck(S);
+          mainDeafNotify('👀 MAIN group looks quiet to my socket (' + Math.round(silentFor/60000) + 'min, other chats fine). Running un-stick steps — if members are texting right now and I still ignore them, I escalate automatically.');
+          break;
+        }
+        case 1: {
+          if (now - mainDeaf.stageAt < MAIN_DEAF_R2_MS) break;
+          mainDeaf.stage = 2; mainDeaf.stageAt = now;
+          pushLog('warn','deaf-alarm','R2: still deaf — full in-process reconnect (creds kept, no QR needed).');
+          mainDeafNotify('🔁 Still deaf after the receipts sweep — restarting my WhatsApp connection now (takes ~30s, no QR needed).');
+          await disconnectBot();
+          setTimeout(function(){ manualDisconnect = false; connectBot(); }, 1500);
+          break;
+        }
+        case 2: {
+          if (now - mainDeaf.stageAt < MAIN_DEAF_R3_MS) break;
+          mainDeaf.stage = 3; mainDeaf.stageAt = now;
+          pushLog('error','deaf-alarm','R3: still deaf after reconnect — session-level mute confirmed. Asking the boss for PING (re-pair authorization).');
+          mainDeafNotify('🚨 MAIN group is STILL deaf even after a full reconnect (' + Math.round((now - mainDeaf.deafSince)/60000) + 'min total). This is a session-level mute — only a re-pair fixes it.\n\nReply PING to this DM and I wipe the stale session + show a fresh QR (one scan). If you are away I do it automatically after ' + Math.round(MAIN_DEAF_AUTO_MS/60000) + 'min of deafness.');
+          break;
+        }
+        case 3: {
+          const deafTotal = now - mainDeaf.deafSince;
+          if (deafTotal >= MAIN_DEAF_AUTO_MS && now - mainDeaf.lastRepairAt > MAIN_REPAIR_COOLDOWN){
+            await mainDeafRepair('auto: ' + Math.round(deafTotal/60000) + 'min deaf');
+            mainDeaf.stage = 0; mainDeaf.deafSince = 0;
+          }
+          break;
+        }
+      }
+    } catch(e){ pushLog('warn','deaf-alarm','tick failed: ' + e.message); }
+  }, 60 * 1000).unref();
+  pushLog('info','deaf-alarm','armed — MAIN silence 8min + other chats alive = heal ladder (R1 receipts → R2 reconnect → R3 ask boss → R4 re-pair)');
+}
+function mainDeafPingAuthorized(){
+  if (mainDeaf.stage >= 3){
+    mainDeafRepair('boss PING');
+    mainDeaf.stage = 0; mainDeaf.deafSince = 0;
+    return true;
+  }
+  return false;
 }
 function startAdminLogDigest(){
   /* v70: the WhatsApp ERROR DIGEST IS OFF BY DEFAULT — the boss wants
@@ -16717,6 +16899,7 @@ const HTTP_SERVER = app.listen(PORT, async function(){
   startAdminLogDigest(); /* v67: logs → admin chat, batched */
   startTaskScheduler();  /* v68.2: admin task orders, human-paced sends */
   startLogJanitor();     /* v70: panel buffers self-clear every 30 min */
+  startMainGroupDeafAlarm(); /* v102.2: the boss's group never goes silently deaf again */
 
   /* v79: Initialize multi-platform manager — auto-starts platforms
    * that have credentials, begins auto-posting from content pipeline.

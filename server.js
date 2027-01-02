@@ -5015,7 +5015,7 @@ async function scrapperFetch(pathname, body, timeoutMs = 30000){
  * loading images. v92: Wikipedia/Wikimedia stays HARD-BLOCKED (the
  * boss hates wiki results — the junk filter keeps them out forever)
  * images when the sites produce nothing; members never see them now). */
-const JUNK_URL_RE = /1px\.png|\/style\/img\/|sprite|logo|blank|placeholder|spacer|loading\.|default\.(png|jpe?g)|pixel\.|\.svg($|\?)|transparent|wikipedia|wikimedia|wikimedia commons|giphy\.com\/(brand|static)/i;
+const JUNK_URL_RE = /1px\.png|\/style\/img\/|sprite|logo|blank|placeholder|spacer|loading\.|loader\.(gif|png)|ajax-loader|default\.(png|jpe?g)|pixel\.|\.svg($|\?)|transparent|wikipedia|wikimedia|wikimedia commons|giphy\.com\/(brand|static)|rta-?\d*\.(gif|png|jpe?g)|www-static/i;
 function cleanResults(list){
   return (Array.isArray(list) ? list : []).filter(u =>
     typeof u === 'string' && u.startsWith('http') && !JUNK_URL_RE.test(u));

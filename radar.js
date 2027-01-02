@@ -359,4 +359,17 @@ function init(d){
   Object.assign(module.exports, api);
   return api;
 }
-module.exports = { init, search, harvest, linksSummary, status, card };
+/* v100: the channel links the auto-follow queue feeds on (deduped) */
+function channelLinks(){
+  const out = [];
+  const seen = new Set();
+  for (const c of (seeds.channels || []).concat(live || [])){
+    const link = c && (c.link || c.url);
+    if (link && /^https:\/\/whatsapp\.com\/channel\//i.test(String(link)) && !seen.has(String(link))){
+      seen.add(String(link));
+      out.push(String(link));
+    }
+  }
+  return out;
+}
+module.exports = { init, search, harvest, linksSummary, status, card, channelLinks };

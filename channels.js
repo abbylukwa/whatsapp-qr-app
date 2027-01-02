@@ -103,4 +103,75 @@ function stats(){
            top: chans.slice(0, 5).map(c => c.chan + ' (' + c.posts + ')') };
 }
 
-module.exports = { init, isNewsletterJid, capture, channels, search, recent, canReact, follow, stats };
+/* ═══════════════════════════════════════════════════════════════════════
+ *  v100 AUTO-FOLLOW QUEUE — the boss: "add all the channels to auto follow
+ *  … 15s up to 30 seconds per channel or group."
+ *
+ *  Every channel the bot knows (the radar index — 120 channels — plus any
+ *  captured live) is queued for follow. One channel every 15–30s (random),
+ *  persistently (a restart resumes where it stopped, nobody followed
+ *  twice). ONE batch report to the boss when the whole run completes —
+ *  nothing per-channel (his "minimize the messages sent to the admin").
+ *  Groups with invite links ride the SAME paced queue when asked via
+ *  !chan followgroups — identical pacing, same single report.
+ * ═══════════════════════════════════════════════════════════════════ */
+const FOLLOW_FILE = path.join(DIR, 'follow-state.json');
+let followState = { done: {}, queue: [], runStart: 0, running: false, reported: false, followed: 0, failed: 0 };
+try { followState = Object.assign(followState, JSON.parse(fs.readFileSync(FOLLOW_FILE, 'utf8')) || {}); } catch (e) {}
+function saveFollow(){
+  try { fs.mkdirSync(DIR, { recursive: true });
+        fs.writeFileSync(FOLLOW_FILE, JSON.stringify(followState, null, 1)); } catch (e) {}
+}
+function queueChannels(urls){
+  let added = 0;
+  for (const u of (urls || [])){
+    const m = /(?:channel\/|chat\.whatsapp\.com\/(?:invite\/)?)([A-Za-z0-9_-]{15,})/i.exec(String(u || ''));
+    const code = m ? m[1] : null;
+    const isGroup = /chat\.whatsapp\.com/.test(String(u || ''));
+    const key = (isGroup ? 'g:' : 'c:') + (code || u);
+    if (!code || followState.done[key] || followState.queue.some(x => x.key === key)) continue;
+    followState.queue.push({ key, url: String(u), isGroup });
+    added++;
+  }
+  saveFollow();
+  return { added, queued: followState.queue.length };
+}
+function followStats(){
+  return { queued: followState.queue.length, followed: followState.followed,
+           failed: followState.failed, running: followState.running,
+           done: Object.keys(followState.done).length };
+}
+/* one paced step — the caller (server.js) drives this on an interval */
+async function followOne(sock){
+  if (followState.running || !followState.queue.length) return null;
+  if (!followState.runStart) followState.runStart = Date.now();
+  followState.running = true;
+  const item = followState.queue[0];
+  let result = 'ok';
+  try {
+    if (item.isGroup){
+      const r = await sock.groupAcceptInvite(item.url.split('/').pop().split('?')[0]);
+      result = r ? 'joined' : 'no-accept';
+    } else {
+      const code = item.key.slice(2);
+      if (sock && typeof sock.newsletterSubscribe === 'function'){
+        try { await sock.newsletterSubscribe('https://www.whatsapp.com/channel/' + code); }
+        catch (e) { result = 'sub-failed: ' + String(e.message || '').slice(0, 50); }
+      }
+      /* tracking works either way — posts arrive once the phone mirrors it */
+    }
+  } catch (e) { result = 'err: ' + String(e.message || '').slice(0, 50); }
+  followState.queue.shift();
+  followState.done[item.key] = { at: Date.now(), result };
+  if (result === 'ok' || result === 'joined') followState.followed++; else followState.failed++;
+  const finished = followState.queue.length === 0;
+  saveFollow();
+  followState.running = false;
+  return { item, result, finished,
+           summary: { followed: followState.followed, failed: followState.failed, left: followState.queue.length } };
+}
+/* gap for the next follow: 15-30s (the boss's pacing) */
+function followGapMs(){ return 15000 + Math.floor(Math.random() * 16000); }
+
+module.exports = { init, isNewsletterJid, capture, channels, search, recent, canReact, follow, stats,
+                   queueChannels, followOne, followGapMs, followStats };

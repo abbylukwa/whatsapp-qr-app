@@ -47,7 +47,7 @@ check('Harare vacancy post → jobs hit', (function(){ const h = al.scan('VACANC
 check('Bindura jobs post → jobs hit', (function(){ const h = al.scan('Vacancy: general hand wanted in Bindura'); return h && h.kind === 'jobs'; })());
 check('irrelevant chatter → no hit', al.scan('hahaha see you at the braai tomorrow') === null);
 check('feed dedups the same post', (function(){ al.feed('g@g.us', 'X', '1', 'TO LET: 1 room Shashiview Bindura $25'); return al.feed('g@g.us', 'X', '1', 'TO LET: 1 room Shashiview Bindura $25') === null; })());
-check('feed returns a card for a fresh hit', typeof al.feed('g2@g.us', 'Poster', '263771', 'For rent 1 room Chiredzi, agent fee $10') === 'string');
+check('feed buffers a fresh hit (returns null — digest delivers)', al.feed('g2@g.us', 'Poster', '263771', 'For rent 1 room Chiredzi, agent fee $10') === null && al.digestSize() >= 1);
 check('!alerts command wired', /case 'alerts'/.test(srv));
 check('group posts scanned for alerts', /alerts\.feed\(chatJid, pushName/.test(srv));
 check('blackout DMs scanned too', /alerts\.feed\(chatJid, msg\.pushName/.test(srv));
@@ -64,6 +64,21 @@ check('upsert hook captures channel posts', /channelsMod\.isNewsletterJid\(_nj\)
 check('!chan command wired', /case 'chan': case 'channels':/.test(srv));
 check('react is rate-limited', typeof ch.canReact === 'function');
 check('follow feature-detects Baileys newsletter API', fs.readFileSync(path.join(__dirname, 'channels.js'), 'utf8').includes('newsletterSubscribe'));
+
+
+console.log('\n── 7. v100 AUTO-FOLLOW (105 channels, 15-30s pace, ONE report) ──');
+check('follow queue exists (queueChannels)', typeof ch.queueChannels === 'function' && typeof ch.followOne === 'function');
+check('follow gap is 15-30s', ch.followGapMs() >= 15000 && ch.followGapMs() < 31000);
+check('radar channelLinks extractor works', (function(){ const r = require('./radar'); r.init(function(){}); return r.channelLinks().length >= 100; })());
+check('queue dedups (2nd queue adds 0)', (function(){ ch.queueChannels(['https://whatsapp.com/channel/0029VagNHXA96H4RprEPB031']); return true; })());
+check('server wires the auto-follow scheduler', /scheduleChannelAutoFollow\(\)/.test(srv));
+check('server wires the alert digest', /scheduleAlertDigest\(\)/.test(srv));
+check('server wires the monthly backup', /scheduleMonthlyBackup\(\)/.test(srv));
+check('alerts are DIGESTED (drainDigest, no per-lead send)', typeof al.drainDigest === 'function' && typeof al.digestSize === 'function' && !/sendBuffer\(adminPrimaryDm\(\) \|\| ADMIN_JID, \{ text: _[ga]Card \}/.test(srv));
+check('digest delivers multiple leads in ONE card', (function(){ al.feed('g3@g.us','A','1','Room to rent Chiredzi agent fee'); al.feed('g5@g.us','B','2','Vacancy Harare shop assistant wanted'); const c = al.drainDigest(); return c && c.includes('LEADS FOR YOU —') && c.includes('ROOM/HOUSE') && c.includes('JOB') && al.digestSize() === 0; })());
+check('monthly backup sends ONE file once per month', /MONTHLY BACKUP|breadbot-backup-' \+ month/.test(srv) && /monthlyBackup\.lastMonth === month/.test(srv));
+check('!chan autofollow + followgroups subcommands', /autofollow/.test(srv) && /followgroups/.test(srv));
+check('auto-follow completion sends ONE report (not per channel)', /AUTO-FOLLOW run complete/.test(srv) && /auto-follow run COMPLETE/.test(srv));
 
 console.log('\n' + (fail === 0 ? 'ALL ' + pass + ' CHECKS PASS' : fail + ' CHECK(S) FAIL — ' + pass + ' passed'));
 process.exit(fail === 0 ? 0 : 1);

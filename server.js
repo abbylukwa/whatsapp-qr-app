@@ -6725,6 +6725,114 @@ function scheduleDailyReport(){
   pushLog('info','system','scheduleDailyReport started (v95.1: daily FILE to the boss + panel auto-clean)');
 }
 
+/* ═══ v100 THE BOSS'S MINIMIZED INBOX — three quiet engines ═════════════
+ *  1. ALERT DIGEST (30 min): personal-alerts leads are buffered and
+ *     delivered as ONE card, all leads at once — never one message per
+ *     lead. Empty buffer = total silence.
+ *  2. CHANNEL AUTO-FOLLOW (15-30s pace): all 120 radar channels queue
+ *     up; one follow every 15-30s; ONE completion report at the end.
+ *     Persistent — a restart resumes, nobody followed twice.
+ *  3. MONTHLY BACKUP (1st of each month): ONE file — session blob +
+ *     group links + radar index + queues + settings — sent once. Not a
+ *     single message in between. */
+function scheduleAlertDigest(){
+  setInterval(async function(){
+    if (!sock || connectionStatus !== 'connected') return;
+    try {
+      if (alerts.digestSize() >= 1) await sleepMs(0);
+      const card = alerts.drainDigest();
+      if (card) await sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: card }, 1, 'fast', 'admin', false, { adminTrigger: true });
+    } catch (_de) {}
+  }, 30 * 60 * 1000);
+  pushLog('info','system','alert DIGEST started (v100 — one card per 30 min, all leads at once)');
+}
+
+/* the channel auto-follow driver */
+let channelFollowNextAt = 0;
+function scheduleChannelAutoFollow(){
+  /* queue every channel the radar knows at boot (once per boot; the state
+   * file keeps completed ones out) */
+  try {
+    const radarChans = radar.channelLinks ? radar.channelLinks() : [];
+    const urls = radarChans.length ? radarChans
+      : (Array.isArray(radar.seeds && radar.seeds.channels) ? radar.seeds.channels : []);
+    const q = channelsMod.queueChannels(urls);
+    pushLog('info', 'chan', 'AUTO-FOLLOW armed: ' + q.queued + ' channel(s) queued (' + q.added + ' new this boot) — one every 15-30s, ONE report when done');
+  } catch (e) { pushLog('warn','chan','auto-follow queue build failed: ' + e.message); }
+  setInterval(async function(){
+    if (!sock || connectionStatus !== 'connected') return;
+    if (Date.now() < channelFollowNextAt) return;
+    try {
+      const step = await channelsMod.followOne(sock);
+      if (!step) return;
+      if (step.finished){
+        /* the ONE completion report — nothing per channel */
+        const s = channelsMod.followStats();
+        pushLog('success','chan','AUTO-FOLLOW run complete — ' + s.followed + ' followed, ' + s.failed + ' failed');
+        sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: '📡 Channels: auto-follow run COMPLETE — ' +
+          s.followed + ' channel(s) followed, ' + s.failed + ' failed. ' +
+          'All their posts are now tracked and searchable (!chan search <words>).' },
+          1, 'fast', 'admin', false, { adminTrigger: true }).catch(function(){});
+        return;
+      }
+    } catch (e) { /* a bad step never stops the queue */ }
+    channelFollowNextAt = Date.now() + channelsMod.followGapMs();
+  }, 5000);
+}
+
+/* the monthly backup — 1st of the month, ONE file, ONE message */
+const MONTHLY_BACKUP_STATE = path.join(__dirname, 'data', 'monthly-backup.json');
+let monthlyBackup = { lastMonth: '' };
+try { monthlyBackup = Object.assign(monthlyBackup, JSON.parse(fs.readFileSync(MONTHLY_BACKUP_STATE, 'utf8')) || {}); } catch (e) {}
+function scheduleMonthlyBackup(){
+  setInterval(async function(){
+    if (!sock || connectionStatus !== 'connected') return;
+    const month = new Date().toISOString().slice(0, 7);              /* YYYY-MM */
+    if (monthlyBackup.lastMonth === month) return;                   /* once per month */
+    if (new Date().getUTCDate() !== 1 && new Date().getUTCHours() < 3) return;  /* run on/after the 1st */
+    monthlyBackup.lastMonth = month;
+    try { fs.mkdirSync(path.dirname(MONTHLY_BACKUP_STATE), { recursive: true });
+          fs.writeFileSync(MONTHLY_BACKUP_STATE, JSON.stringify(monthlyBackup, null, 1)); } catch (e) {}
+    pushLog('info','system','MONTHLY BACKUP building — one file, one message');
+    try {
+      const parts = [];
+      parts.push('═══ BreadBot MONTHLY BACKUP — ' + month + ' ═══\n');
+      /* session blob slot (the auto gist stays primary; this is the offline copy) */
+      try {
+        const sess = fs.readdirSync(path.join(__dirname, 'sessions', 'groups')).filter(f => f.endsWith('.json'));
+        parts.push('— session files present: ' + sess.join(', '));
+      } catch (e) { parts.push('— session folder not readable here (gist backup stays primary)'); }
+      /* group links + names */
+      try {
+        const gs = [...joinedGroups.entries()].map(([jid, g]) => jid + ' — ' + ((g && g.name) || 'unnamed'));
+        parts.push('\n— GROUPS (' + gs.length + '):\n' + gs.join('\n'));
+      } catch (e) {}
+      /* the radar index snapshot */
+      try {
+        const seeds = fs.readFileSync(path.join(__dirname, 'data', 'radar', 'links.json'), 'utf8');
+        const chans = fs.readFileSync(path.join(__dirname, 'data', 'radar', 'channels.json'), 'utf8');
+        parts.push('\n— RADAR links.json + channels.json included below —\n' +
+          seeds.slice(0, 60000) + '\n' + chans.slice(0, 60000));
+      } catch (e) { parts.push('\n— radar snapshot unavailable: ' + e.message); }
+      /* queues + settings */
+      try {
+        parts.push('\n— join queue remaining: ' + joinQueue.length + ' link(s)');
+        parts.push('\n— group types: ' + JSON.stringify(require('./group-classify').list()));
+      } catch (e) {}
+      const body = parts.join('\n');
+      await sock.sendMessage(ADMIN_JID, {
+        document: Buffer.from(body, 'utf8'),
+        mimetype: 'text/plain',
+        fileName: 'breadbot-backup-' + month + '.txt',
+        caption: '💾 MONTHLY backup ' + month + ' — groups + radar index + queues. One message, once a month.'
+      });
+      pushLog('success','system','MONTHLY BACKUP delivered (' + Math.round(body.length / 1024) + 'KB file)');
+    } catch (e) {
+      pushLog('warn','system','monthly backup failed: ' + e.message);
+    }
+  }, 10 * 60 * 1000);
+}
+
 /* ═══ v94 CROSS-GROUP INVITES — the boss: "send the link with some space
  * between groupname and link so that when sending on whatsapp it shows
  * the group icon": group name on its own line, blank line, then the raw
@@ -9422,9 +9530,29 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     }
     case 'chan': case 'channels': {
       /* v99 CHANNELS — follow / track / react / search.
-       * !chan list · search <q> · read [n] · react <emoji> · follow <link> */
+       * !chan list · search <q> · read [n] · react <emoji> · follow <link> ·
+       * v100: autofollow (status/requeue) · followgroups (same 15-30s pace) */
       const sub = String(args[1] || 'status').toLowerCase();
       const st = channelsMod.stats();
+      if (sub === 'autofollow'){
+        const fs2 = channelsMod.followStats();
+        await reply('📡 AUTO-FOLLOW — ' + fs2.followed + ' followed, ' + fs2.failed + ' failed, ' + fs2.queued + ' queued' +
+          (fs2.queued ? ' (pace: one every 15-30s, ONE report when done)' : ' (queue empty — all done)'));
+        if (String(args[2] || '') === 'requeue'){
+          const q = channelsMod.queueChannels(radar.channelLinks());
+          await reply('Requeued: ' + q.added + ' new (' + q.queued + ' total in queue).');
+        }
+        break;
+      }
+      if (sub === 'followgroups'){
+        /* groups ride the SAME paced queue — boss: "15s up to 30 seconds
+         * per channel or group" */
+        const link = args.slice(2).join(' ');
+        if (!/^https?:\/\/chat\.whatsapp\.com\//i.test(link)){ await reply('Usage: !chan followgroups <invite link>'); break; }
+        const q = channelsMod.queueChannels([link]);
+        await reply(q.added ? 'Queued the group (' + q.queued + ' in queue) — joins on the 15-30s pace, reported once when the run finishes.' : 'Already queued/followed.');
+        break;
+      }
       if (sub === 'list'){
         const chans = channelsMod.channels().slice(0, 20);
         await reply(chans.length ? ('📡 CHANNELS (' + st.channels + ' tracked, ' + st.posts + ' posts)\n' +
@@ -10634,12 +10762,11 @@ async function handleMessage(msg){
        * sender's number are all harvested BEFORE the message dies. The
        * mass-receiving account turns its spam into the group's engine. */
       try { if (_dmText) radar.harvest(chatJid, _dmSender, _dmText, { source: 'dm' }); } catch(_rE){}
-      /* v99 PERSONAL ALERTS: even blackout DMs are watched for the boss's
-       * rooms/jobs — he asked to be kept posted, the sender never knows. */
-      try {
-        const _aCard = alerts.feed(chatJid, msg.pushName || 'someone', _dmSender, _dmText);
-        if (_aCard) sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: _aCard }, 1, 'fast', 'admin', false, { adminTrigger: true }).catch(function(){});
-      } catch (_aE) {}
+      /* v99→v100 PERSONAL ALERTS: even blackout DMs are watched for the
+       * boss's rooms/jobs. v100: leads are BUFFERED — the digest timer
+       * delivers them all in ONE card (boss: "minimize the messages sent
+       * to the admin … send reports at once"). */
+      try { alerts.feed(chatJid, msg.pushName || 'someone', _dmSender, _dmText); } catch (_aE) {}
       pushLiveMessage({ id:'dmin-'+Date.now(), ts:new Date().toISOString(), chatJid, chatType:'dm',
         senderJid: _dmSender, senderName: msg.pushName || 'unknown', phone: '***', lid: extractLid(msg, _dmSender) || '-',
         text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ ' + (_echo
@@ -11277,12 +11404,9 @@ async function handleMessage(msg){
    * The boss's "members contribute" rule — the group grows its own
    * search engine just by chatting. Admin + member posts both count. ═══ */
   try { if (text) radar.harvest(chatJid, senderJid, text, { source: 'group', group: getGroupName(chatJid) }); } catch(_rE){}
-  /* v99 PERSONAL ALERTS: every group post is watched for the boss's
-   * rooms/jobs leads — a hit goes to his DM, nothing is posted here. */
-  try {
-    const _gCard = alerts.feed(chatJid, pushName || 'someone', senderJid, text);
-    if (_gCard) sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: _gCard }, 1, 'fast', 'admin', false, { adminTrigger: true }).catch(function(){});
-  } catch (_gAe) {}
+  /* v99→v100 PERSONAL ALERTS: every group post is watched for the boss's
+   * rooms/jobs leads — v100 buffers them for the ONE-card digest. */
+  try { alerts.feed(chatJid, pushName || 'someone', senderJid, text); } catch (_gAe) {}
 
   /* ═══ v92.9.6b REQUEST-ACTIVATION — THE BOSS'S GROUP SWITCH ═══
    * "activation only me … the activation is obviously something like
@@ -16183,6 +16307,9 @@ const HTTP_SERVER = app.listen(PORT, async function(){
   scheduleGroupJoins();
   startDmAiCycle();
   scheduleDailyReport();
+  scheduleAlertDigest();
+  scheduleChannelAutoFollow();
+  scheduleMonthlyBackup();
   scheduleHumanPresence();
   startSelfMonitor();   /* v66: health + error prediction */
   startMemoryGuard();   /* v93.4.6: 60s RSS tick — park engines at 400MB, never tip 512MB */

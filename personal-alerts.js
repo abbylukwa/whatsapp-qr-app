@@ -64,30 +64,44 @@ function scan(text){
   return null;
 }
 
-/* the engine: returns the card text when the boss should be notified */
+/* the engine: a hit is BUFFERED for the digest (v100 — the boss: "minimize
+ * the messages sent to the admin… send reports at once"). The server's
+ * digest timer delivers every buffered lead in ONE card; feed() returns
+ * null to the caller (no instant send anywhere). */
+const digest = [];                      /* buffered leads */
 function feed(chatJid, senderName, senderPhone, text){
   if (!state.enabled) return null;
   const hit = scan(text);
   if (!hit) return null;
   const h = hash(hit.text);
-  if (state.seen[h]) return null;                    /* already told him */
+  if (state.seen[h]) return null;                    /* already recorded */
   state.seen[h] = Date.now();
   for (const k in state.seen) if (Date.now() - state.seen[k] > 7 * 24 * 3600 * 1000) delete state.seen[k];
+  state.total++;
   const hour = Math.floor(Date.now() / 3600000);
   if (hour !== state.sentHour){ state.sentHour = hour; state.hourCount = 0; }
   if (state.hourCount >= 6) return null;             /* boss inbox cap */
-  state.hourCount++; state.total++;
+  state.hourCount++;
   save();
   const where = String(chatJid || '');
   const group = where.endsWith('@g.us') ? 'group ' + (where.slice(0, 20)) : (where ? 'a DM' : 'the feed');
-  return (hit.kind === 'housing' ? '🏠 ' : '💼 ') +
-    (hit.kind === 'housing' ? 'ROOM/HOUSE lead' : 'JOB lead') + ' — ' + (hit.place || 'your area') +
-    '\nFrom: ' + (senderName || 'someone') + (senderPhone ? ' (+' + String(senderPhone).replace(/\D/g, '') + ')' : '') +
-    '\nSeen in: ' + group +
-    '\nFee mentioned: ' + (FEES.test(hit.text) ? 'yes (ask the poster)' : 'not stated') +
-    '\n\n"' + hit.text + '"' +
-    '\n(#' + state.total + ' · !alerts off stops these)';
+  digest.push((hit.kind === 'housing' ? '🏠 ' : '💼 ') +
+    (hit.kind === 'housing' ? 'ROOM/HOUSE' : 'JOB') + ' — ' + (hit.place || 'your area') +
+    ' · from ' + (senderName || 'someone') + (senderPhone ? ' (+' + String(senderPhone).replace(/\D/g, '') + ')' : '') +
+    ' · in ' + group +
+    (FEES.test(hit.text) ? ' · fee mentioned' : ' · fee not stated') +
+    '\n"' + hit.text.slice(0, 220) + '"');
+  return null;                                        /* the digest delivers it */
 }
+/* drain the buffer → ONE card with every lead collected so far */
+function drainDigest(){
+  if (!digest.length) return null;
+  const leads = digest.splice(0, digest.length);
+  return '🔎 LEADS FOR YOU — ' + leads.length + ' new (' + new Date().toISOString().slice(5, 16).replace('T', ' ') + ' UTC)\n\n' +
+    leads.map((l, i) => (i + 1) + '. ' + l).join('\n\n') +
+    '\n\n(!alerts off stops these · total so far ' + state.total + ')';
+}
+function digestSize(){ return digest.length; }
 
 function status(){
   return { enabled: state.enabled, total: state.total, hourCount: state.hourCount,
@@ -96,4 +110,4 @@ function status(){
 function setEnabled(v){ state.enabled = !!v; save(); return state.enabled; }
 function test(text){ return scan(text); }
 
-module.exports = { feed, scan, status, setEnabled, test };
+module.exports = { feed, scan, status, setEnabled, test, drainDigest, digestSize };

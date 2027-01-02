@@ -6,12 +6,7 @@
   "scripts": {
     "start": "node --expose-gc --max-old-space-size=320 server.js",
     "test": "node test-all.js",
-    "test-all": "node test-all.js",
-    "test-new": "node test-new-modules.js",
-    "test-multi": "node test-multi-platform.js",
-    "test-crash": "node test-crash-resilience.js",
-    "test-fuzz": "node test-crap-fuzz.js",
-    "test-pipeline": "node test-content-pipeline.js"
+    "test-all": "node test-all.js"
   },
   "engines": {
     "node": ">=18.0.0"

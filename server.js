@@ -656,7 +656,9 @@ const UPDATE_KEYWORDS = [
 let MESSAGE_FLOOD_THRESHOLD = Math.max(20, parseInt(process.env.FLOOD_THRESHOLD || '500', 10));
 let FLOOD_IGNORE_MS         = 5000;
 
-const NSFW_START = 21, NSFW_END = 8;
+/* v99: 9pm → 5am — the boss: "long videos are only available at 9 up to
+ * 5 am keep is in the code." Adult media serves inside that window only. */
+const NSFW_START = 21, NSFW_END = 5;
 let nsfwWindowOverride = null;   /* v72.3: null = follow clock · true/false = !nsfw on|off */
 const DM_AI_START_HOUR = 21, DM_AI_END_HOUR = 8;
 
@@ -2942,7 +2944,7 @@ async function downloadAndCheckInner(url, maxBytes, expectType){
     const dvKind = expectType === 'gif' ? 'gif' : (expectType || 'image');
     const dv = await deliverMediaViaScraper(url, dvKind);
     if (dv && dv.buffer && dv.bytes <= maxBytes){
-      bandwidthMeter.recordDown(dv.bytes);
+      /* v99: byte metering removed */
       try { monitor.recordDownload(expectType || 'media', dv.bytes, (new URL(url).hostname || ''), true); } catch (e) {}
       const mime = expectType === 'gif' ? 'video/mp4'
         : (dv.mime || 'image/jpeg');
@@ -2963,7 +2965,6 @@ async function downloadAndCheckInner(url, maxBytes, expectType){
   let buf = null;
   try {
     buf = await grab(url);
-    bandwidthMeter.recordDown(buf.length);
     try { monitor.recordDownload(expectType || 'media', buf.length, (new URL(url).hostname || ''), true); } catch (e) {}   /* v92.9.18 audit trail */
   } catch (e1){
     /* v92.6 HOTLINK DEFENSE — CDNs like athumbs.pornpics.com 403/429
@@ -3401,13 +3402,8 @@ async function sendSiteMenu(chatJid, kind, nsfw, opts){
   }
 }
 async function runPickedHunt(chatJid, pick){
-  /* v92.9.15: the daily media budget — over it, the bot stops hauling
-   * megabytes so the Render 5GB month never runs dry mid-day. */
-  if (!bandwidthMeter.mediaAllowed()){
-    try { await sendBuffer(chatJid, { text: await t2(chatJid, '🛑 Media is paused until tomorrow — daily bandwidth cap reached (keeps the free server alive). Texts still work.') }, 2, 'slow', (pick && pick.taskType) || 'dmreply', true); } catch (e){}
-    pushLog('warn', 'bandwidth', 'media refused (daily cap) → ' + chatJid);
-    return false;
-  }
+  /* v99: the daily-media-budget gate is GONE — the boss: "only remove the
+   * ai daily bandwidth." Media is never refused over a byte budget. */
   try {
     return await pickedHuntInner(chatJid, pick);
   } catch (e){
@@ -4335,16 +4331,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
   if (priority >= 2) recordOutbound(jid);
   const showTyping_ = typing && priority >= 2 && ENABLE_TYPING;
   if (LOADTEST) lt.sendsQueued++;
-  /* v92.9.15: bandwidth warn-once sweep (no media send needed to hear it) */
-  try {
-    const _bwW = bandwidthMeter.shouldWarn();
-    if (_bwW && typeof ADMIN_JID !== 'undefined' && ADMIN_JID){
-      setImmediate(() => sendBuffer(ADMIN_JID, { text: (_bwW.level === 2
-        ? '🛑 DAILY BANDWIDTH CAP REACHED — media paused until tomorrow (texts/AI keep working). '
-        : '⚠️ Bandwidth at ' + _bwW.pct + '% of the daily media budget. ') +
-        bandwidthMeter.summary() }, 2, 'fast', 'admin', false).catch(() => {}));
-    }
-  } catch (_bwE2) {}
+  /* v99: bandwidth warn sweep REMOVED with the daily-budget meter. */
 
   return new Promise((resolve, reject)=>{
     const job = {
@@ -4388,9 +4375,8 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
             /* if withTypingLock returned false the typing was skipped —
              * exactly the "never type in 2 groups at once" rule */
           }
-          /* v92.9.15: meter the UPLOAD side too — buffer payloads are the
-           * real bytes Render pushes out (URL sends were counted at
-           * download time; the meter is a floor, never an over-count). */
+          /* v92.9.15 meter block REMOVED (v99) with the daily-budget meter —
+           * only the neutral monitor audit trail stays. */
           try {
             const _mediaBuf = (content && (Buffer.isBuffer(content.image) || Buffer.isBuffer(content.video) ||
               Buffer.isBuffer(content.audio) || Buffer.isBuffer(content.document))) ||
@@ -4398,17 +4384,9 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
             if (_mediaBuf){
               const _b = _mediaBuf.image || _mediaBuf.video || _mediaBuf.audio || _mediaBuf.document;
               const _n = Buffer.isBuffer(_b) ? _b.length : (_b && _b.length) || 0;
-              bandwidthMeter.recordUp(_n);
             try { monitor.recordSend(jid, content.image ? 'image' : content.video ? 'video' : content.audio ? 'audio' : 'doc', _n); } catch (e) {}
-              const _warn = bandwidthMeter.shouldWarn();
-              if (_warn && ADMIN_JID){
-                sendBuffer(ADMIN_JID, { text: (_warn.level === 2
-                  ? '🛑 DAILY BANDWIDTH CAP REACHED — media is paused until tomorrow (texts/AI keep working). '
-                  : '⚠️ Bandwidth at ' + _warn.pct + '% of the daily media budget — big media will pause at 100%. ') +
-                  bandwidthMeter.summary() + '\nRaise it: !bw 200 (MB/day) · Render Hobby = 5 GB/month TOTAL.' }, 2, 'fast', 'admin', false).catch(() => {});
-              }
             }
-          } catch (_bwErr) { /* metering must never break a send */ }
+          } catch (_bwErr) { /* audit only — never breaks a send */ }
           try {
             /* v92.9.19: SEND-TIME GATE — the last seal at the protocol
              * boundary. Enqueue-time (top of sendBuffer) + send-time:
@@ -5441,7 +5419,14 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
       return true;
     }
     if (cmd.kind === 'nsfw.play'){
-      await reply('Searching "' + cmd.query + '" — best match first...');
+      /* v99 COUNT SYNTAX — the boss: "make it clear like this nsfw.play
+       * latina 4 this means how much media we want." A trailing number
+       * is the QUANTITY: exactly that many videos, then stop ("next"
+       * continues the list). No number = 1, best match first. */
+      const cnt = extractCountFromQuery(cmd.query);
+      const nWant = cnt.count || 1;
+      const q = cnt.query || cmd.query;
+      await reply('Searching "' + q + '"' + (nWant > 1 ? ' — ' + nWant + ' videos' : '') + '...');
       /* v96 NO SITE MENU — the boss: "there is no need to ask for the
        * person to choose sites. The bot automatically chooses sites
        * based on language and the query; site changes only when
@@ -5450,31 +5435,33 @@ async function runShortMediaCommand(chatJid, cmd, opts = {}){
        * pins (site:…, #n, !site) still win. */
       /* v92.9.14: no user pick → the LANGUAGE DEFAULT site (never random) */
       const nsfwPin = prefer || defaultSitePin('video', true, { cat, lang: opts.lang, phone: opts.phone });
-      let ranked = await scraperVideoRanked(cmd.query, { site: nsfwPin });
+      let ranked = await scraperVideoRanked(q, { site: nsfwPin });
       /* v96 LADDER: boss default/rotation site empty → language-tier site
        * (still pinned). v96.2: !prefer alone gates it — true in EVERY
        * rotation window, not just window #1. */
       if (!ranked.length && !prefer){
         const langSite = sitePicker.languageDefaultSites('video', true, { cat, lang: opts.lang, phone: opts.phone })[0];
-        if (langSite && langSite.name) ranked = await scraperVideoRanked(cmd.query, { site: langSite.name });
+        if (langSite && langSite.name) ranked = await scraperVideoRanked(q, { site: langSite.name });
       }
       if (ranked.length){
-        rememberVideoSearch(chatJid, ranked, cmd.query, true);
-        const sent = await sendRelevantBatch(chatJid, 1, { taskType, caption: '', nsfw: true });
+        rememberVideoSearch(chatJid, ranked, q, true);
+        /* v99: exactly the requested count — "nsfw.play latina 4" sends
+         * 4 videos and stops; "next" continues from rank 5. */
+        const sent = await sendRelevantBatch(chatJid, nWant, { taskType, caption: '', explicitCount: nWant, nsfw: true });
         if (sent){
-          resetDailyStats(); dailyStats.nsfwSent++;
-          await reply('Sent — say "next" for the next match (' + ranked.length + ' ranked).');
+          resetDailyStats(); dailyStats.nsfwSent += sent;
+          await reply((nWant > 1 ? 'Sent ' + Math.min(sent, nWant) + ' of ' + nWant + (sent < nWant ? ' (dead/junk picks skipped)' : '') : 'Sent') + ' — say "next" for the next match (' + ranked.length + ' ranked).');
           return true;
         }
       }
-      const r = await scraperVideo(cmd.query, null, nsfwPin);
+      const r = await scraperVideo(q, null, nsfwPin);
       if (r.ok){
         await sendMediaUrl(chatJid, r.mediaUrl, { kind:'video', mimetype:r.mimetype||'video/mp4',
-          caption:'\uD83C\uDFAC ' + (r.title||cmd.query).slice(0,90), priority:0, lane:'fast', taskType, typing:false, nsfw:true });
+          caption:'\uD83C\uDFAC ' + (r.title||q).slice(0,90), priority:0, lane:'fast', taskType, typing:false, nsfw:true });
         resetDailyStats(); dailyStats.nsfwSent++;
         await reply('Sent.');
       } else {
-        await reply('No video for "' + cmd.query + '" — ' + (r.error || 'try different words'));
+        await reply('No video for "' + q + '" — ' + (r.error || 'try different words'));
       }
       return true;
     }
@@ -8583,7 +8570,13 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
     case 'count': await reply('Groups: '+joinedGroups.size+'\nDMs: '+activeDMs.size+'\nPool: '+dmPool.size+'\nQueue: '+joinQueue.length+'\nPending: '+pendingRequests.size+'\nMain: '+(mainGroupJid||'NOT SET')+'\nAI: '+(activeProvider||'NONE')); break;
     case 'groups': {
       if (!joinedGroups.size){ await reply('No groups.'); return; }
-      const list = [...joinedGroups.entries()].map(function(kv,i){return (i+1)+'. '+(kv[0]===mainGroupJid?'⭐ ':'')+kv[0];}).join('\n');
+      /* v99: every group shows its NAME + classified TYPE so the boss sees
+       * what kind of group each one is at a glance. */
+      const list = [...joinedGroups.entries()].map(function(kv,i){
+        const name = (kv[1] && kv[1].name) || getGroupName(kv[0]) || 'unnamed';
+        const type = groupClassify.get(kv[0], name);
+        return (i+1)+'. '+(kv[0]===mainGroupJid?'⭐ ':'')+'"'+name+'" ['+type+']';
+      }).join('\n');
       await reply('Groups ('+joinedGroups.size+')\n'+list);
       break;
     }
@@ -9405,21 +9398,77 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       break;
     }
     case 'bw': {
-      /* v92.9.15: bandwidth meter — today's media bytes vs the daily
-       * budget (Render Hobby = 5 GB/month TOTAL; the cap keeps it alive) */
-      const bwArg = args.slice(1).join(' ').trim();
-      const mBW = bwArg.match(/^(\d{1,4})\s*mb$/i);
-      if (mBW){
-        bandwidthMeter.setBudgetMB(parseInt(mBW[1], 10));
-        await reply('✅ Daily media budget set to ' + mBW[1] + ' MB (this boot; add BANDWIDTH_DAILY_BUDGET_MB=' + mBW[1] + ' in Render env to keep it).\n' + bandwidthMeter.summary());
+      /* v99: bandwidth meter REMOVED — !bw now reports the removal. */
+      await reply('Bandwidth meter REMOVED (v99, boss order). Media is never capped by a daily byte budget.');
+      break;
+    }
+    case 'alerts': {
+      /* v99 PERSONAL ALERTS — the boss's own housing/job watcher.
+       * !alerts on|off|status|test <text> */
+      const sub = String(args[1] || 'status').toLowerCase();
+      if (sub === 'on'){ alerts.setEnabled(true); await reply('✅ Personal alerts ON — watching for rooms/houses (Bindura Shashiview + Chiredzi) and jobs (Chiredzi/Bindura/Harare). Leads come to this DM.'); break; }
+      if (sub === 'off'){ alerts.setEnabled(false); await reply('🔇 Personal alerts OFF.'); break; }
+      if (sub === 'test'){
+        const t = args.slice(2).join(' ');
+        const hit = alerts.test(t || 'To let 1 room Shashiview Bindura, $25/month, call 0772 xxx');
+        await reply(hit ? ('Would alert: ' + hit.kind + ' — ' + hit.place + '\n"' + hit.text.slice(0, 120) + '"') : 'No match for that text.');
         break;
       }
-      const lvl = bandwidthMeter.overBudget();
-      await reply(bandwidthMeter.summary() + '\n' + (lvl === 2
-        ? '🛑 OVER — media paused until tomorrow. Raise: !bw 200'
-        : lvl === 1
-          ? '⚠️ At 80%+ — media pauses at 100%. Raise: !bw 200'
-          : '✅ OK — media flows normally.') + '\nRender Hobby plan = 5 GB/month TOTAL. Media bytes (down+up) are the big cost; texts are free.');
+      const st = alerts.status();
+      await reply('🔎 PERSONAL ALERTS — ' + (st.enabled ? 'ON' : 'OFF') +
+        '\nWatching: ' + st.watching +
+        '\nSent to you so far: ' + st.total + ' lead(s) (cap 6/hour).');
+      break;
+    }
+    case 'chan': case 'channels': {
+      /* v99 CHANNELS — follow / track / react / search.
+       * !chan list · search <q> · read [n] · react <emoji> · follow <link> */
+      const sub = String(args[1] || 'status').toLowerCase();
+      const st = channelsMod.stats();
+      if (sub === 'list'){
+        const chans = channelsMod.channels().slice(0, 20);
+        await reply(chans.length ? ('📡 CHANNELS (' + st.channels + ' tracked, ' + st.posts + ' posts)\n' +
+          chans.map((c, i) => (i + 1) + '. ' + c.chan + ' — ' + c.posts + ' post(s)').join('\n')) :
+          'No channel posts captured yet — follow channels on the phone; this bot tracks every post the number sees.');
+        break;
+      }
+      if (sub === 'search'){
+        const q = args.slice(2).join(' ');
+        if (!q){ await reply('Usage: !chan search <words>'); break; }
+        const hits = channelsMod.search(q);
+        await reply(hits.length ? ('📡 CHANNEL SEARCH "' + q + '" — ' + hits.length + ' hit(s)\n' +
+          hits.slice(0, 8).map(h => '· ' + h.chan + ' (' + h.ts.slice(5, 16) + '): ' + h.text.slice(0, 100)).join('\n')) :
+          'No channel posts match "' + q + '" yet.');
+        break;
+      }
+      if (sub === 'read'){
+        const n = parseInt(args[2] || '5', 10) || 5;
+        const posts = channelsMod.recent(n);
+        await reply(posts.length ? ('📡 LATEST CHANNEL POSTS\n' +
+          posts.map(p => '· ' + p.chan + ' (' + p.ts.slice(5, 16) + '): ' + p.text.slice(0, 120)).join('\n')) :
+          'No channel posts captured yet.');
+        break;
+      }
+      if (sub === 'react'){
+        const emoji = (args[2] || '🔥').slice(0, 8);
+        const last = channelsMod.recent(1)[0];
+        if (!last || !sock){ await reply('No channel post to react to yet.'); break; }
+        if (!channelsMod.canReact(last.jid)){ await reply('React rate cap (1 per channel / 10 min) — try again shortly.'); break; }
+        try {
+          await sock.sendMessage(last.jid, { react: { key: { remoteJid: last.jid }, text: emoji } });
+          await reply('Reacted ' + emoji + ' to the newest post in ' + last.chan);
+        } catch (e) { await reply('React failed: ' + e.message); }
+        break;
+      }
+      if (sub === 'follow'){
+        const link = args.slice(2).join(' ');
+        const r = await channelsMod.follow(sock, link);
+        await reply(r.ok ? ('✅ Channel followed' + (r.joined ? ' — joined from here.' : ' — ' + r.note)) : ('❌ ' + r.error));
+        break;
+      }
+      await reply('📡 CHANNELS — ' + st.channels + ' tracked, ' + st.posts + ' post(s)' +
+        (st.top.length ? '\nTop: ' + st.top.join(' · ') : '') +
+        '\n!chan list · read [n] · search <q> · react <emoji> · follow <link>');
       break;
     }
     case 'observe': {
@@ -10585,6 +10634,12 @@ async function handleMessage(msg){
        * sender's number are all harvested BEFORE the message dies. The
        * mass-receiving account turns its spam into the group's engine. */
       try { if (_dmText) radar.harvest(chatJid, _dmSender, _dmText, { source: 'dm' }); } catch(_rE){}
+      /* v99 PERSONAL ALERTS: even blackout DMs are watched for the boss's
+       * rooms/jobs — he asked to be kept posted, the sender never knows. */
+      try {
+        const _aCard = alerts.feed(chatJid, msg.pushName || 'someone', _dmSender, _dmText);
+        if (_aCard) sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: _aCard }, 1, 'fast', 'admin', false, { adminTrigger: true }).catch(function(){});
+      } catch (_aE) {}
       pushLiveMessage({ id:'dmin-'+Date.now(), ts:new Date().toISOString(), chatJid, chatType:'dm',
         senderJid: _dmSender, senderName: msg.pushName || 'unknown', phone: '***', lid: extractLid(msg, _dmSender) || '-',
         text: (_dmText ? _dmText.slice(0,180) : '[' + (_dmMedia || 'media') + ']') + '\n↳ ' + (_echo
@@ -11140,7 +11195,7 @@ async function handleMessage(msg){
            * else (5→10 message context). His DM keeps the short greeting. */
           if (isGroup && groupAiChat && accessCtl.isGroupActive(chatJid)){
             await sendGroupChatterReply(chatJid, {
-              gtext: text, senderName: pushName, groupName: getGroupName(chatJid) || 'main',
+              gtext: text, senderName: pushName, groupName: groupClassify.label(chatJid, getGroupName(chatJid), recentGroupLines(chatJid)),
               recent: recentGroupLines(chatJid), isAdmin: true
             });
             return;
@@ -11222,6 +11277,12 @@ async function handleMessage(msg){
    * The boss's "members contribute" rule — the group grows its own
    * search engine just by chatting. Admin + member posts both count. ═══ */
   try { if (text) radar.harvest(chatJid, senderJid, text, { source: 'group', group: getGroupName(chatJid) }); } catch(_rE){}
+  /* v99 PERSONAL ALERTS: every group post is watched for the boss's
+   * rooms/jobs leads — a hit goes to his DM, nothing is posted here. */
+  try {
+    const _gCard = alerts.feed(chatJid, pushName || 'someone', senderJid, text);
+    if (_gCard) sendBuffer(adminPrimaryDm() || ADMIN_JID, { text: _gCard }, 1, 'fast', 'admin', false, { adminTrigger: true }).catch(function(){});
+  } catch (_gAe) {}
 
   /* ═══ v92.9.6b REQUEST-ACTIVATION — THE BOSS'S GROUP SWITCH ═══
    * "activation only me … the activation is obviously something like
@@ -11585,7 +11646,7 @@ async function handleMessage(msg){
             noteLinkRequest(chatJid, senderJid, gText, (msg && msg.key && msg.key.id) || '', 'regex');
           const dec = await brain.aiDecide(gText, {
             mode:'group', senderName:pushName, isAdmin,
-            groupName: getGroupName(chatJid) || 'main',
+            groupName: groupClassify.label(chatJid, getGroupName(chatJid), recentGroupLines(chatJid)),  /* v99: type rides along */
             recent: recentGroupLines(chatJid),  /* v94: last 5 growing to 10 */
             nsfwWindow: nsfwOpen,
             mentioned: botMentionedHere,         /* v94: mention forces a reply */
@@ -11593,7 +11654,7 @@ async function handleMessage(msg){
           });
           if (await brainHandleGroup(chatJid, dec, { isAdmin, nsfwWin: nsfwOpen, senderJid,
               activated: !!groupOn, recent: recentGroupLines(chatJid),
-              senderName: pushName, groupName: getGroupName(chatJid) || 'main',
+              senderName: pushName, groupName: groupClassify.label(chatJid, getGroupName(chatJid), recentGroupLines(chatJid)),
               gtext: gText,
               msgId: (msg && msg.key && msg.key.id) || '',
               mentioned: botMentionedHere,       /* v94: forced chat on mention */
@@ -12188,6 +12249,19 @@ async function connectBot(){
     });
     sock.ev.on('messages.upsert', async function(data){
       const messages = data.messages || [];
+      /* v99 CHANNELS: a post from a WhatsApp channel (@newsletter jid) is
+       * captured for tracking/search and never handled as a chat message. */
+      for (const _nmsg of messages){
+        try {
+          const _nj = _nmsg.key && _nmsg.key.remoteJid;
+          if (channelsMod.isNewsletterJid(_nj)){
+            const _nt = (_nmsg.message && (_nmsg.message.conversation ||
+              (_nmsg.message.extendedTextMessage && _nmsg.message.extendedTextMessage.text))) || '';
+            if (_nt && channelsMod.capture(_nj, null, _nt))
+              pushLog('info', 'chan', 'channel post captured (' + _nj.slice(0, 18) + '…)');
+          }
+        } catch (_ne) {}
+      }
       /* v92.9.9g FLOODPROOF intake — handlers run in a BOUNDED pool, never
        * one-at-a-time. A media hunt parks its handler for 40-150s; with 16
        * slots the intake keeps draining chats/gates at 12 cmds/s while the
@@ -12450,13 +12524,19 @@ function siteRotationTick(announce){
   }
 }
 setInterval(() => { try { siteRotationTick(true); } catch (e) {} }, 5 * 60 * 1000).unref();
-const bandwidthMeter = require('./bandwidth');
+/* v99: bandwidth.js meter REMOVED — no daily media byte budget exists. */
 const focusLock = require('./focus');
 /* v98: moderation.js REMOVED — the boss: "remove totally the anti link
  * feature and the removing feature." No kicks, bans, deletions or warns
  * exist anywhere in the bot now. */
 const monitor = require('./monitor');         /* v92.9.18: query/download/send audit trail */
 const observe = require('./observe');         /* v92.9.20: listen-only mode — capture chats, send nothing */            /* v92.9.16: ONLY admin + focus group — send kill-switch, per-user sessions */
+/* v99: group classification (the bot knows what KIND of group it's in),
+ * the boss's personal housing/job alert watcher, and channel tracking. */
+const groupClassify = require('./group-classify');
+const alerts = require('./personal-alerts');
+const channelsMod = require('./channels');
+channelsMod.init(pushLog);
 focusLock.setAdminJid(ADMIN_JID);
 focusLock.setAdminLids([...adminLids]);   /* v93.5.0 — pinned boss LIDs: the kill switch must ALWAYS allow the boss's own @lid chat */
 /* v94: reply + advertise in EVERY activated group the boss joined */
@@ -13387,7 +13467,7 @@ app.post('/internal/media', express.raw({ type: '*/*', limit: '48mb' }), functio
   const jid  = String(req.get('x-bb-jid') || '');
   const cap  = String(req.get('x-bb-caption') || '');
   const src  = String(req.get('x-bb-source') || '');
-  bandwidthMeter.recordDown(buf.length);        /* honesty: bytes still enter THIS box */
+  /* v99: byte metering removed */
   /* 1. request-scoped: a sendMediaUrl/downloadAndCheck caller is waiting */
   if (rid && pendingScraperMedia.has(rid)){
     const resolve = pendingScraperMedia.get(rid);

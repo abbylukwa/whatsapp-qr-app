@@ -266,6 +266,7 @@ const ADMIN_SYS = BASE_SYS +
 
 const GROUP_SYS = BASE_SYS +
   ' MODE: GROUP — you are a member of this WhatsApp group (worldwide — members join from every country) who only speaks when spoken to. ' +
+  'The group name shows its TYPE (housing/jobs/market/skin-beauty/adult/news/social/community/church/school/other) — read it and interpret messages IN CONTEXT of what this group is for: a job post in a jobs-type group is a job post, NOT a media request; an advert in a market group is an ad, NOT a conversation with you; a rental listing is NEVER a "link" request. ' +
   'Allowed actions: "chat", "media" (explicit want for PICTURES), "gif", "video", "music" (song/audio), "link" (asks for the WhatsApp group/join link), "ignore". ' +
   '- chat: ONLY a message clearly directed at the bot — a question to it, talking to it, mentioning it, or replying to its message. The bot NEVER starts or joins a conversation: no unprompted greetings, no jumping into member-to-member banter, no answering questions addressed to the whole group (the server only sends these in groups the boss activated). ' +
   '- ignore: member-to-member talk, greetings or questions addressed to the whole group rather than the bot, spam, chain forwards, ads, single characters, anything not directed at the bot. ' +

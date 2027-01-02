@@ -143,7 +143,17 @@ async function dropOnce(targetJid){
         return;
     }
     const seq = sched.kindSequence;
-    const kind = seq[state.cycleIdx % seq.length];
+    let kind = seq[state.cycleIdx % seq.length];
+    /* v105 VIDEOS 9pm–1am ONLY (the boss: "not supposed to send media like
+     * videos unless asked for and unless 9 pm to 1 am"). An infinity step
+     * that lands on 'video' OUTSIDE the night window degrades to a PIC
+     * album step instead (pics/gifs keep their own cadence; asked-for
+     * videos are always served by the member pipeline, this is the AUTO
+     * loop only). */
+    if (kind === 'video' && typeof deps.nightVideoWindow === 'function' && !deps.nightVideoWindow()){
+        kind = 'image';
+        log('info', 'video step outside 9pm–1am — cycling a PIC album instead (auto videos are night-window only, v105)');
+    }
     const q = nextQuery(kind);
     const t0 = Date.now();
     let sent = 0, failed = 0, candidates = 0, usedKind = kind, usedQ = q;

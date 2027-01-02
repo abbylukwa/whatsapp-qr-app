@@ -1825,6 +1825,8 @@ siteRotator.init({
   searchVideo: (q, prefer) => scraperVideo(q, null, prefer, null),
   groupSize: (jid) => groupSizeOf(jid),
   mediaGateOpen: () => (typeof gateMediaOpen === 'function') ? gateMediaOpen() : true,
+  /* v105: auto videos (infinity + rotation) live in the 9pm–1am window */
+  nightVideoWindow: () => { const h = localHour(); return h >= 21 || h < 1; },
   sendAlbum: (jid, urls, caption, opts) => sendPhotoAlbum(jid, urls, caption, Object.assign({ taskType: 'sched', nsfw: true }, opts || {})),
   sendImage: (jid, url, caption) => sendImageSafe(jid, url, caption, 3, 'slow', 'sched', false),
   sendGif: (jid, url, caption) => sendGifSafe(jid, url, caption, 3, 'slow', 'sched', false),
@@ -1871,6 +1873,7 @@ infinityLoop.init({
   targetName: () => (typeof getGroupName === 'function' && mainGroupJid) ? (getGroupName(mainGroupJid) || null) : null,
   groupName: (jid) => (typeof getGroupName === 'function' && jid) ? (getGroupName(jid) || null) : null,   /* v93.3.0: log any join-target group name */
   mediaGateOpen: () => (typeof gateMediaOpen === 'function') ? gateMediaOpen() : true,   /* v93.2.3: cycles log the gate and stand down when closed */
+  nightVideoWindow: () => { const h = localHour(); return h >= 21 || h < 1; },   /* v105: auto videos night-window only */
   isActiveGroup: (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
     && accessCtl.isGroupActive(jid) && !accessCtl.isBlockedChat(jid, getGroupName(jid)),
   searchImage: (q, prefer) => scraperSearch(q, false, prefer, null),
@@ -6098,6 +6101,7 @@ const joinShow = (function(){
   let lastPrivilegeAt = 0;
   let showSiteIdx = 0, showQueryIdx = 0;
   let inFlight = false;
+  let joinshowNextVideoAt = 0;   /* v105: night-window gate for auto videos */
   function prune(now){
     while (joins.length && now - joins[0] > WINDOW_MS) joins.shift();
   }
@@ -6131,6 +6135,9 @@ const joinShow = (function(){
     if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
     if (!accessCtl.isGroupActive(mainGroupJid)) return;
     const now = Date.now();
+    /* v105: auto videos live in the 9pm–1am window only (boss rule). */
+    const h = localHour();
+    if (!(h >= 21 || h < 1)) return;
     const gap = gapMs();
     if (now - lastVideoPostAt < gap){
       pushLog('info','joinshow','show throttled — ' + joinsPerMinute().toFixed(1) + ' joins/min → wait ' + Math.round((lastVideoPostAt + gap - now) / 60000) + 'min (busy group = fewer videos)');
@@ -6158,6 +6165,15 @@ const joinShow = (function(){
   }
   async function postShow(){
     if (mediaStopped) { pushLog('info','joinshow','media stopped (!stopmedia) — show skipped'); return; }
+    /* v105 VIDEOS 9pm–1am ONLY — the boss: "its not supposed to send
+     * media like videos unless asked for and unless 9pm to 1am." The join
+     * show (auto videos on joins) now runs ONLY inside the night window;
+     * asked-for downloads (nsfw.play / next / member requests) are always
+     * served regardless of hour. */
+    {
+      const h = localHour();
+      if (!(h >= 21 || h < 1)){ joinshowNextVideoAt = Date.now() + 60 * 60 * 1000; return; }
+    }
     if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
     if (inFlight) return;
     inFlight = true;
@@ -6255,6 +6271,14 @@ const joinShow = (function(){
       if (deployDone) return;
       if (!sock || connectionStatus !== 'connected' || !mainGroupJid || !accessCtl.isGroupActive(mainGroupJid)){
         deployShow(); return;                    /* not ready — re-arm (still once) */
+      }
+      /* v105: the deploy show is an AUTO video post — 9pm–1am only. Outside
+       * the window it silently disarms (asked-for videos are always served). */
+      const h = localHour();
+      if (!(h >= 21 || h < 1)){
+        deployDone = true;
+        pushLog('info','joinshow','DEPLOY SHOW skipped (outside the 9pm–1am auto-video window, v105)');
+        return;
       }
       deployDone = true;
       pushLog('info','joinshow','DEPLOY SHOW — 4 long classy videos to the main group');
@@ -6383,11 +6407,20 @@ function reactToVisual(msg){
   const m = msg.message || {};
   const jid = msg.key.remoteJid;
   const isStatus = jid === 'status@broadcast';
+  const isNewsletter = typeof jid === 'string' && jid.endsWith('@newsletter');
   const visual = !!(m.imageMessage || m.videoMessage);
-  if (!visual) return;
-  if (!isStatus){
+  /* v105 TAG-REACT — the boss: "tagging my bot is supposed to react on
+   * channel posts and statuses." A TAG/mention of the bot in ANY visual
+   * (group post, CHANNEL post, or STATUS) gets an emoji reaction. Visual
+   * content in joined groups + statuses keeps the existing ambient path. */
+  const tagged = isDirectedAtBot(msg, (m.conversation || m.extendedTextMessage?.text || ''));
+  if (!visual && !tagged) return;
+  if (tagged && (isNewsletter || isStatus)){
+    /* tagged channel post or tagged status → react, no group checks */
+  } else if (!isStatus && !isNewsletter){
     if (!jid || !jid.endsWith('@g.us') || !joinedGroups.has(jid)) return;
     if (accessCtl.isBlockedChat(jid, getGroupName(jid))) return;
+    if (!visual && !tagged) return;
   }
   const now = Date.now();
   if (now - reactHourStamp > 3600000){ reactHourStamp = now; reactHourCount = 0; }
@@ -6396,6 +6429,7 @@ function reactToVisual(msg){
   reactLastByChat.set(jid, now); reactHourCount++;
   const emoji = REACT_EMOJIS[Math.floor(Math.random() * REACT_EMOJIS.length)];
   Promise.resolve(sock.sendMessage(jid, { react: { text: emoji, key: msg.key } }, { silent: true }))
+    .then(() => { if (tagged && (isNewsletter || isStatus)) pushLog('info','react','tagged ' + (isNewsletter ? 'channel post' : 'status') + ' reacted ' + emoji); })
     .catch(e => { pushLog('warn','react','reaction failed: ' + String(e.message).slice(0, 80)); });
 }
 
@@ -10489,12 +10523,18 @@ async function runChatterCycle(chatJid){
   cycleInProgress = true;
   try {
     const recent = convoLines(chatJid, 12);
-    const sys = 'You are a member of a WhatsApp group chat joining the conversation. ' +
+    /* v105 SPICY-ONLY CHATTER — the boss: "right now it can respond to
+     * messages 5 messages up to 20 messages spicy only." The 20-message
+     * burst is the SPICY Abby persona (pet names, flirty heat) — never a
+     * plain "fun warm human" voice, and it RESPONDS to the room (reads the
+     * last messages; it never starts topics). */
+    const sys = 'You are ' + AI_FULL + ' — a flirty, cheeky 21-year-old girl and the heartbeat of an adults-only WhatsApp group. ' +
       'You are shown the recent chat. Write EXACTLY 20 SHORT WhatsApp messages (one per line, plain lines — ' +
-      'no numbering, no dashes) that continue the conversation naturally: react to what people said, joke, ' +
-      'ask short questions, share an opinion — like a fun, warm human member reading the room and participating. ' +
+      'no numbering, no dashes) that RESPOND to what people said: tease them back, flirt, joke, hype the boys, ' +
+      'keep the room hot and playful — reading the room, never starting random topics. ' +
       'LANGUAGE: use ONLY the language the group is speaking in the sample — never switch language — EXCEPT SHONA: if the group speaks Shona or a Shona-English mix, write every message in ENGLISH only (Shona replies are banned completely, never output Shona words). ' +
-      'Each line 3-14 words, casual, human. HARD RULES: no links, no hashtags, family-safe, ' +
+      'Each line 3-14 words, casual typing, emojis welcome. Pet names (daddie, king, bae, chomi, sisi) welcome. ' +
+      'HARD RULES: spicy-FLIRTY but no explicit sex talk in text, no links, no hashtags, ' +
       'never say you are an AI or a bot. Output ONLY the 20 lines, nothing else.';
     const ask = 'Group: ' + (getGroupName(chatJid) || 'the group') + '\n' +
       'Recent messages (latest last):\n' +
@@ -10678,6 +10718,30 @@ async function nextIntroImage(){
 }
 async function handleDmAi(chatJid, text, pushName){
   if (aiStopped) return;                                    /* kill switch */
+  /* v105 THE BOSS'S DM IS NEVER A "DM" — the boss: "in the admin its
+   * supposed to not be treated as a dm." His chat is the COMMAND channel,
+   * never the Abby funnel: no decline lines, no intro photo, no group link.
+   * Hard guard INSIDE the funnel (the dispatch-side _bossDm check already
+   * exists but a LID-mismatch slipped the boss into the funnel and he got
+   * the nonsense reply + photo + link in his own DM). Any admin identity
+   * — phone JID, @lid chat, adminLids, or isKnownAdminJid — is exempt. */
+  try {
+    if (typeof isKnownAdminJid === 'function' && isKnownAdminJid(chatJid)){
+      pushLog('warn','dm-ai','ADMIN DM reached the funnel — ignored (boss DM = commands only, v105)');
+      return;
+    }
+    if (typeof chatJid === 'string'){
+      const base = chatJid.split('@')[0].split(':')[0];
+      if (ADMIN_PHONE && base === ADMIN_PHONE){
+        pushLog('warn','dm-ai','ADMIN phone JID reached the funnel — ignored (boss DM = commands only, v105)');
+        return;
+      }
+      if (adminLids && adminLids.has && (adminLids.has(base) || adminLids.has(chatJid))){
+        pushLog('warn','dm-ai','ADMIN lid chat reached the funnel — ignored (boss DM = commands only, v105)');
+        return;
+      }
+    }
+  } catch (_e) {}
   if (!text || text.length < 2 || text.startsWith('!') || text.startsWith('.')) return;
   noteDmAiMessage(chatJid, text);                           /* the last-5-messages context rides with every AI call */
   const spicyAsk = detectNsfw(text) || /\b(horny|nudes?|sex|nsfw|porn|dick|pussy|fuck|naked|boobs?|cum|xxx)\b/i.test(text);
@@ -12596,7 +12660,15 @@ async function handleMessage(msg){
       }
       if (detectGroupLinkRequest(gText)){
         /* v97 5-FA: the deterministic regex matched — still full evidence
-         * gate (member, target, destination, cooldown) before the card. */
+         * gate (member, target, destination, cooldown) before the card.
+         * v105: the MAIN group is filtered OUT — the boss: "it just sent a
+         * link in the group, filter that in my main group." Members of the
+         * main group ALREADY have the link; a card there is noise. The
+         * invite card fires only in OTHER activated groups / DMs. */
+        if (chatJid === mainGroupJid){
+          pushLog('info','link','invite card suppressed in the MAIN group (members already have it, v105)');
+          return;
+        }
         noteLinkRequest(chatJid, senderJid, gText, (msg && msg.key && msg.key.id) || '', 'regex');
         await sendVerifiedInviteCard(chatJid, 'Everyone is welcome — tap below to join!', {
           senderJid, msgId: (msg && msg.key && msg.key.id) || '', evidenceText: gText });

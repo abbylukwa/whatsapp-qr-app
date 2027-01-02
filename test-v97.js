@@ -42,7 +42,7 @@ check('verifyLinkSendFive exists (the 5 factors)', srv.includes('async function 
 check('noteLinkRequest records evidence', srv.includes('function noteLinkRequest('));
 check('brain "link" action routes through the gate', /dec\.action === 'link'[\s\S]{0,900}sendVerifiedInviteCard/.test(srv));
 check('brain hunch alone is NOT evidence (1/5 filter)', /r\.how === 'regex' \|\| r\.how === 'admin-command'/.test(srv));
-check('regex link path routes through the gate', /detectGroupLinkRequest\(gText\)\)\{[\s\S]{0,300}sendVerifiedInviteCard/.test(srv));
+check('regex link path routes through the gate (+v105 main-group filter)', /detectGroupLinkRequest\(gText\)\)\{[\s\S]{0,900}sendVerifiedInviteCard/.test(srv) && srv.includes('invite card suppressed in the MAIN group'));
 check('evidence noted BEFORE the brain runs', /detectGroupLinkRequest\(gText\)\)\s*\n\s*noteLinkRequest/.test(srv));
 check('DM linkHit routes through the gate', /if \(linkHit\)\{[\s\S]{0,500}sendVerifiedInviteCard/.test(srv));
 check('!mylink admin command routes through the gate', /case 'mylink'[\s\S]{0,300}sendVerifiedInviteCard/.test(srv));

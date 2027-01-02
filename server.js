@@ -6141,19 +6141,26 @@ const joinShow = (function(){
       const site  = CLASSY_SITES[showSiteIdx++ % CLASSY_SITES.length];
       const query = CLASSY_QUERIES[showQueryIdx++ % CLASSY_QUERIES.length];
       pushLog('info','joinshow','SHOW starts — 4 long videos from ' + site + ' ("' + query + '") into ' + (getGroupName(mainGroupJid) || 'main group'));
-      let sent = 0;
+      let sent = 0, hunts = 0;
+      const HUNT_BUDGET = 7;                    /* ranked hunts per show (each up to ~150s) */
       const exclude = [];
-      for (let i = 0; i < SHOW_VIDEOS; i++){
-        let got = await fetchOne(query, site, exclude);
-        if (!got){
-          /* v102.1: one dead minute on the classy slot must not kill the show —
-           * retry once on a fresh classy query over the scraper default order */
-          const q2 = CLASSY_QUERIES[showQueryIdx++ % CLASSY_QUERIES.length];
-          pushLog('info','joinshow','show retry on fallback pool ("' + q2 + '")');
-          got = await fetchOne(q2, null, exclude);
-          if (!got){ break; }
+      for (let i = 0; i < SHOW_VIDEOS && hunts < HUNT_BUDGET; i++){
+        let got = null;
+        /* v102.1 ladder per slot: pinned classy site → default pool (fresh
+         * query each time) → direct /video hunt. The budget is GLOBAL: the
+         * show always tries hard for 4, then stops honestly. */
+        while (!got && hunts < HUNT_BUDGET){
+          hunts++;
+          const qTry = CLASSY_QUERIES[showQueryIdx++ % CLASSY_QUERIES.length];
+          const sTry = (hunts <= 2) ? site : null;
+          got = await fetchOne(qTry, sTry, exclude);
+          if (!got){
+            const direct = await scraperVideo(qTry, null, sTry);
+            if (direct && direct.ok) got = { r: direct, title: direct.title, site: direct.site };
+          }
         }
-        exclude.push((got.title || '').slice(0, 60));
+        if (!got) continue;
+        exclude.push(String(got.title || '').slice(0, 60));
         try {
           await sendMediaUrl(mainGroupJid, got.r.mediaUrl, {
             kind: 'video', mimetype: got.r.mimetype || 'video/mp4',
@@ -6164,7 +6171,7 @@ const joinShow = (function(){
         } catch(e){ pushLog('warn','joinshow','send failed: ' + e.message); }
         await sleepMs(25 * 1000 + Math.floor(Math.random() * 15 * 1000));
       }
-      pushLog('success','joinshow','SHOW done — ' + sent + '/' + SHOW_VIDEOS + ' long videos posted');
+      pushLog('success','joinshow','SHOW done — ' + sent + '/' + SHOW_VIDEOS + ' long videos posted (' + hunts + ' hunts)');
     } catch(e){ pushLog('warn','joinshow','show failed: ' + e.message); }
     finally { inFlight = false; }
   }

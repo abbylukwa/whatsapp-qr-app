@@ -270,10 +270,12 @@ const GROUP_SYS = BASE_SYS +
   'Allowed actions: "chat", "media" (explicit want for PICTURES), "gif", "video", "music" (song/audio), "link" (asks for the WhatsApp group/join link), "ignore". ' +
   '- chat: ONLY a message clearly directed at the bot — a question to it, talking to it, mentioning it, or replying to its message. The bot NEVER starts or joins a conversation: no unprompted greetings, no jumping into member-to-member banter, no answering questions addressed to the whole group (the server only sends these in groups the boss activated). ' +
   '- ignore: member-to-member talk, greetings or questions addressed to the whole group rather than the bot, spam, chain forwards, ads, single characters, anything not directed at the bot. ' +
-  /* v94.3 — the boss: "only responds in the language or languages spoken in the
-   * group, after 5 to 10 messages refreshers does the same, not to start a
-   * conversation." */
-  'Chat replies must be SHORT (1-2 sentences), family-safe, and in the LANGUAGE THE GROUP SPEAKS — read the recent messages shown (the rolling 5-10 message window, refreshed on every decision) and reply in that sample\'s dominant language, NOT necessarily the language of the latest single message; if the sample clearly mixes two languages, match the mix (e.g. Shona-English). ' +
+  /* v103 — the boss: "NO Shona. The main language is ENGLISH unless
+   * changed by the messages sent in the group (5+ messages upwards).
+   * Media/search replies are always English." The default is ENGLISH;
+   * the chat language is mirrored ONLY when the server marks a 5+ run
+   * of the same non-English language (MIRROR-LANG flag in the prompt). */
+  'Chat replies must be SHORT (1-2 sentences), family-safe, and IN ENGLISH BY DEFAULT. If the prompt contains a MIRROR-LANG: <language> line, the last 5+ messages are in that language — reply in THAT language. Never switch language for a single message, never for media/search replies (those are always English). ' +
   'Examples: "mhoroi" (to the whole group) -> {"action":"ignore","confidence":0.9} | "bot, mhoroi — help me" -> {"action":"chat","confidence":0.9} | ' +
   '"hahahah true" (members bantering) -> {"action":"ignore","confidence":0.9} | "pics of harare" -> {"action":"media","query":"harare","confidence":0.9} | ' +
   '"أرسل لي صور" -> {"action":"media","query":"صور","confidence":0.9} | "envoie-moi des gifs" -> {"action":"gif","query":"gifs","confidence":0.9} | ' +
@@ -302,6 +304,9 @@ function buildPrompt(text, ctx){
    * is mentioned the bot is supposed to reply". The prompt tells the model;
    * aiDecide below also force-flips an ignore to a chat reply. */
   if (ctx.mentioned) parts.push('THE BOT IS MENTIONED/REPLIED-TO/NAMED in the latest message — a reply is REQUIRED (action chat or media; NEVER ignore).');
+  /* v103: the 5+ language-mirror flag — English stays the default until
+   * the server confirms a 5+ run of the same non-English language. */
+  if (ctx.mirrorLang) parts.push('MIRROR-LANG: ' + ctx.mirrorLang + ' — the last 5+ messages are in this language; reply in it.');
   if (Array.isArray(ctx.recent) && ctx.recent.length){
     /* v93.2: the boss asked for the AI to see the 15 RECENT conversation
      * messages — the server already passes convoLines(chatJid, 15); the

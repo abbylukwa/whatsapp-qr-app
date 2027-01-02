@@ -90,8 +90,11 @@ const srv = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
 /* v93.4.5: window 400→700 — the drop branch gained the honest visibility
  * log (pushLog before return); the gate itself is unchanged. */
 check('intake gate: handleMessage drops non-whitelisted chats BEFORE processing (with a trace verdict, v92.9.37; v93.5.0 boss-DM pass-through)', /if \(!_dmBossPass && !focusLock\.isAllowedJid\(chatJid\)\)\{[\s\S]{0,2400}?drop:focus-lock[\s\S]{0,700}?return;/m.test(srv));
-const sendBufSlice = srv.slice(srv.indexOf('function sendBuffer'), srv.indexOf('function sendBuffer') + 4000);
+const sendBufSlice = srv.slice(srv.indexOf('function sendBuffer'), srv.indexOf('function sendBuffer') + 6000);
 check('send gate: sendBuffer refuses ANY jid that is not admin/focus group', /send REFUSED \(not admin\/focus group\)/.test(sendBufSlice));
+/* v98: the every-send 5-FA block (verifyEverySend) sits at the top of
+ * sendBuffer, BEFORE the activation hard gate further down. */
+check('every-send 5-FA runs at the top of sendBuffer, before the activation gate', sendBufSlice.indexOf('verifyEverySend(jid, content, taskType, opts)') > -1 && sendBufSlice.indexOf('verifyEverySend(jid, content, taskType, opts)') < sendBufSlice.indexOf('accessCtl.isGroupActive(jid)'));
 check('send gate runs BEFORE the group-activation check (belt + braces)', sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') > -1 && sendBufSlice.indexOf('focusLock.isAllowedJid(jid)') < sendBufSlice.indexOf('accessCtl.isGroupActive(jid)'));
 check('DM whitelist gate still backs the focus lock up', /if \(!isGroup && !isAdmin\)\{[\s\S]{0,1200}?accessCtl\.isAllowedNumber\(realPhone \|\| senderJid, ADMIN_PHONE\)/m.test(srv));
 check('BAD-MAC storm now SELF-HEALS (dead-mark + wipe + fresh QR)', /BAD-MAC STORM[\s\S]{0,4500}?markDeadSession\(\)[\s\S]{0,4500}?connectBot\(\); \}, 2000\)/m.test(srv));

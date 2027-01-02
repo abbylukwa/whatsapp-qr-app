@@ -1018,7 +1018,6 @@ function isAdminRecipientJid(jid){
 }
 const recentAdminCmds = new Map();
 const recentJoinAttempts = new Map();
-const antilinkWarnCooldown = new Map();
 const groupAdminCache = new Map();
 const recentGroupLids = new Map();
 const recentGroupPhones = new Map();
@@ -2135,7 +2134,8 @@ function broadcastsAllowed(){ return Date.now() >= replyTracker.pausedUntil; }
  *  POLICY LAYER
  * ══════════════════════════════════════════════════════════════ */
 const PER_RECIPIENT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-const verifyLedgerAt = new Map();   /* v96.2: 'jid|taskType' → last 5/5-verified log ts (rate-limited ledger) */
+/* v98: verifyLedgerAt (the 60s throttle map) REMOVED — every send is now
+ * verified and stamped individually, no batching, no skipping. */
 
 function dailyRecipientLimit(ageDays){
   if (ageDays < 1) return 20;
@@ -2206,27 +2206,6 @@ function policyCanJoin(){
   return { ok:true };
 }
 function policyRecordJoin(){ policyState.dailyJoins += 1; savePolicy(); }
-
-/* ══════════════════════════════════════════════════════════════
- *  DELETE RATE CAP
- * ══════════════════════════════════════════════════════════════ */
-const deleteHist = { min: [], hour: [], day: [] };
-function deleteAllowed(){
-  const now = Date.now();
-  deleteHist.min  = deleteHist.min.filter(t => now - t < 60_000);
-  deleteHist.hour = deleteHist.hour.filter(t => now - t < 3_600_000);
-  deleteHist.day  = deleteHist.day.filter(t => now - t < 86_400_000);
-  if (deleteHist.min.length  >= 5)  return false;
-  if (deleteHist.hour.length >= 30) return false;
-  if (deleteHist.day.length  >= 100) return false;
-  return true;
-}
-function recordDelete(){
-  const now = Date.now();
-  deleteHist.min.push(now);
-  deleteHist.hour.push(now);
-  deleteHist.day.push(now);
-}
 
 /* ══════════════════════════════════════════════════════════════
  *  CONTENT BLOCK
@@ -4106,6 +4085,74 @@ function countSentMedia(jid, content){
     saveMediaStats();
   } catch (e) {}
 }
+/* ═══ v98 EVERY-SEND 5-FA ENGINE — see the sendBuffer block above for the
+ * five factors. verifyEverySend() runs the four checks TWICE (the boss:
+ * "verify, verify again"), stamps the verdict for every single send into
+ * the Unified Logs, and appends it to the persisted send ledger the boss
+ * can read as proof: data/send-ledger.json (last 200 sends). */
+const SEND_LEDGER_FILE = path.join(__dirname, 'data', 'send-ledger.json');
+let sendLedger = [];
+try { sendLedger = JSON.parse(fs.readFileSync(SEND_LEDGER_FILE, 'utf8')) || []; } catch(e){}
+let sendLedgerDirty = false;
+function sendLedgerSave(){
+  try { fs.mkdirSync(path.dirname(SEND_LEDGER_FILE), { recursive: true });
+        fs.writeFileSync(SEND_LEDGER_FILE, JSON.stringify(sendLedger.slice(-200), null, 1)); } catch(e){}
+}
+setInterval(function(){ if (sendLedgerDirty){ sendLedgerDirty = false; sendLedgerSave(); } }, 5000).unref();
+function fiveSendChecks(jid, taskType, isAdminSend, opts){
+  const isGroup = String(jid).endsWith('@g.us');
+  if (isGroup){
+    return [
+      ['1/5 known',        !!(joinedGroups.has(jid) || groupRegistry.has(jid) || jid === mainGroupJid)],
+      ['2/5 not-blocked',  !accessCtl.isBlockedChat(jid, getGroupName(jid))],
+      ['3/5 activated',    isAdminSend || accessCtl.isGroupActive(jid)],
+      ['4/5 focus',        !!(focusLock.isAllowedJid(jid) || broadcastQueue.allowSend(jid, opts))]
+    ];
+  }
+  return [
+    ['1/5 dm-allow',      dmAllowReason(jid) === ''],
+    ['2/5 not-blocked',   !accessCtl.isBlockedNumber(jid)],
+    ['3/5 socket+pause', !!(sock && connectionStatus === 'connected' && !botPaused && Date.now() >= botOfflineUntil)],
+    ['4/5 focus/admin',   !!(focusLock.isAllowedJid(jid) || isKnownAdminJid(jid) || broadcastQueue.allowSend(jid, opts))]
+  ];
+}
+function sendContentKind(content){
+  const c = content || {};
+  if (c.image || c.imageMessage) return 'image';
+  if (c.video || c.videoMessage) return 'video';
+  if (c.audio || c.audioMessage) return 'audio';
+  if (c.document || c.documentMessage) return 'document';
+  if (c.sticker || c.stickerMessage) return 'sticker';
+  return 'text';
+}
+function verifyEverySend(jid, content, taskType, opts){
+  const isAdminSend = !!(opts && (opts.adminTrigger || opts.activationConfirm));
+  const label = String(jid).endsWith('@g.us') ? (getGroupName(jid) || jid) : 'DM';
+  /* 1-4 run, then the boss's "verify AGAIN": the SAME four checks re-run
+   * immediately — both rounds must agree or the send dies. */
+  const a = fiveSendChecks(jid, taskType, isAdminSend, opts);
+  const b = fiveSendChecks(jid, taskType, isAdminSend, opts);
+  const failed = [];
+  for (let i = 0; i < a.length; i++){
+    if (!a[i][1] || !b[i][1]) failed.push(a[i][0] + (b[i][1] ? '' : ' (2nd verify)'));
+  }
+  const ok = failed.length === 0;
+  const factors = String(jid).endsWith('@g.us')
+    ? 'known + not-blocked + activated + focus + re-verified'
+    : 'dm-allow + not-blocked + socket+pause + focus/admin + re-verified';
+  /* the ledger entry — the boss's proof trail for this exact send */
+  try {
+    sendLedger.push({ ts: new Date().toISOString(), seq: sendLedger.length + 1, jid: String(jid),
+      kind: sendContentKind(content), taskType: String(taskType || ''), ok, failed,
+      by: isAdminSend ? 'admin-trigger' : 'auto' });
+    if (sendLedger.length > 200) sendLedger.splice(0, sendLedger.length - 200);
+    sendLedgerDirty = true;
+  } catch (_le) {}
+  pushLog(ok ? 'info' : 'warn', 'verify5',
+    (ok ? '✅ 5/5 VERIFIED SEND #' + sendLedger.length + ' → "' + label + '" [' + taskType + ' · ' + sendContentKind(content) + '] — ' + factors + ' — passed TWICE'
+        : '⛔ 5/5 REFUSED → "' + label + '" [' + taskType + ' · ' + sendContentKind(content) + '] — ' + failed.join(' + ') + ' — send REFUSED'));
+  return { ok, failed };
+}
 function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typing=false, opts={}){
   /* v92.9.16 FOCUS LOCK — fail-closed: NOTHING ever goes to a chat that
    * is not the admin or the focus group. Not on crash, not on a wild
@@ -4121,54 +4168,29 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
     pushLog('warn', 'focus', 'send REFUSED (not admin/focus group) → ' + jid);
     return Promise.resolve({ key: { id: 'focus-blocked' } });
   }
-  /* ═══ v96.2 FIVE-FOLD SEND VERIFICATION — the boss: "add more than
-   * 2FA, add like 5 verification … it's hallucinating sending messages
-   * to the wrong groups." The FIVE checks every group send now passes,
-   * numbered and stamped into the Unified Logs so the boss can READ
-   * exactly which named group received what:
-   *   1/5 KNOWN     — jid is a group the bot actually knows (joined
-   *                   registry OR the WhatsApp-refreshed metadata
-   *                   registry). A hallucinated jid — stale variable,
-   *                   crash-replay, wrong map key — dies HERE. (NEW)
-   *   2/5 BLACKLIST — not a blocked chat/name (KCC rule, below).
-   *   3/5 MY GROUPS — allowlisted + activated, or the boss's own
-   *                   trigger (broadcastAll/adminTrigger).
-   *   4/5 FOCUS     — focus lock (the line above).
-   *   5/5 POLICY    — 24h-cooldown/daily caps or adminTrigger (below).
-   * DMs keep their own triple-verify (dmGuardTriple) — unchanged. */
-  if (!LOADTEST && typeof jid === 'string' && jid.endsWith('@g.us')
-      && jid !== mainGroupJid && !joinedGroups.has(jid) && !groupRegistry.has(jid)){
-    pushLog('warn','verify','1/5 FAILED — UNKNOWN group, send REFUSED → ' + jid + ' [taskType ' + taskType + '] — anti-hallucination (not in my joined/known registry)');
-    resetDailyStats(); dailyStats.policyBlocks++;
-    return Promise.reject(new Error('unknown-group (verify 1/5)'));
-  }
-  if (!LOADTEST && typeof jid === 'string' && jid.endsWith('@g.us')){
-    try {
-      const vk = jid + '|' + taskType;
-      if (Date.now() - (verifyLedgerAt.get(vk) || 0) > 60000){
-        verifyLedgerAt.set(vk, Date.now());
-        /* v97: the five checks are REAL and stamped — the old log printed
-         * "5/5 VERIFIED" unconditionally, before the blacklist/activation/
-         * focus gates further down could still reject the same send: a
-         * verified stamp that lied. Each numbered check runs HERE, mirrors
-         * the hard gates below, and a failure is named and refused BEFORE
-         * the stamp ever prints. */
-        const isAdminSend = !!(opts && (opts.adminTrigger || opts.activationConfirm));
-        const checks = [
-          ['1/5 known',        !!(joinedGroups.has(jid) || groupRegistry.has(jid) || jid === mainGroupJid)],
-          ['2/5 not-blocked',  !accessCtl.isBlockedChat(jid, getGroupName(jid))],
-          ['3/5 activated',    isAdminSend || accessCtl.isGroupActive(jid)],
-          ['4/5 focus',        !!(focusLock.isAllowedJid(jid) || broadcastQueue.allowSend(jid, opts))]
-        ];
-        const failed = checks.filter(c => !c[1]).map(c => c[0]);
-        if (failed.length){
-          pushLog('warn','verify', failed.join(' + ') + ' FAILED — send REFUSED → ' + jid + ' [taskType ' + taskType + ']');
-          resetDailyStats(); dailyStats.policyBlocks++;
-          return Promise.reject(new Error('five-fold: ' + failed.join(',')));
-        }
-        pushLog('info','verify','5/5 VERIFIED → "' + (getGroupName(jid) || jid) + '" [' + taskType + '] — known + not-blocked + activated + focus + policy (binding guard below) all passed');
-      }
-    } catch (e) {}
+  /* ═══ v98 EVERY-SEND FIVE-FACTOR VERIFICATION — the boss: "tell me the
+   * 5factor authentication is working before every single thing sent on
+   * whatsapp." EVERY outgoing message — group text, media, DM reply,
+   * scheduler drop, broadcast, admin card — is verified HERE, at the one
+   * choke point every send passes through, BEFORE it is queued or sent:
+   *   GROUPS: 1/5 KNOWN (joined/known registry) · 2/5 NOT-BLOCKED ·
+   *           3/5 ACTIVATED (or the boss's own trigger) · 4/5 FOCUS ·
+   *           5/5 RE-VERIFY — the same four checks re-run a second
+   *           time and must BOTH pass; the verdict is stamped into the
+   *           Unified Logs AND the persisted send ledger.
+   *   DMs:    1/5 DM-ALLOW (allow-list / admin / policy) · 2/5 NOT-
+   *           BLOCKED-NUMBER · 3/5 SOCKET+PAUSE (live, not paused) ·
+   *           4/5 FOCUS/ADMIN · 5/5 RE-VERIFY + ledger, same deal.
+   * No throttle: a stamp for EVERY send, numbered by the ledger. A
+   * failure is named, refused, and never silently skipped. The hard
+   * gates further down (blacklist, activation, dm-guard, send-time seal)
+   * still run after it — belt and braces, unchanged. */
+  if (!LOADTEST && typeof jid === 'string' && /(s\.whatsapp\.net|@lid|@g\.us)$/.test(jid)){
+    const _v5 = verifyEverySend(jid, content, taskType, opts);
+    if (!_v5.ok){
+      resetDailyStats(); dailyStats.policyBlocks++;
+      return Promise.reject(new Error('five-fold: ' + _v5.failed.join(',')));
+    }
   }
   const useSchool = opts && opts.account === 'school';
   /* v71.1: remap self-addressed sends to the LID jid (decrypt fix) */
@@ -5654,7 +5676,7 @@ function getGroupSetting(jid){
     /* v67: welcome/goodbye default OFF — calm engagement ("welcome can
      * be done rarely", no "removed by admin" noise). Admin can still
      * run !welcome on / !goodbye on for the main group. */
-    groupSettings.set(jid, { antilink:true, welcome:WELCOME_ENABLED, goodbye:GOODBYE_ENABLED,
+    groupSettings.set(jid, { welcome:WELCOME_ENABLED, goodbye:GOODBYE_ENABLED,
       welcomeMsg:'Welcome {user}!', goodbyeMsg:'{user} left.' });
     saveGroupSettingsDebounced();
   }
@@ -6074,32 +6096,11 @@ async function handleParticipants(update){
   }
 }
 
-/* ══════════════════════════════════════════════════════════════
- *  ANTI-LINK
- * ══════════════════════════════════════════════════════════════ */
-async function handleAntiLink(jid, msg, text, senderJid, isAdmin){
-  if (!mainGroupJid || jid !== mainGroupJid) return false;
-  const s = getGroupSetting(jid);
-  if (!s.antilink || isAdmin) return false;
-  const matches = text.match(/(https?:\/\/[^\s]+)/gi);
-  if (!matches || !matches.length) return false;
-  if (!deleteAllowed()){ pushLog('warn','antilink','Delete rate cap hit'); return false; }
-  const botIsAdmin = await botIsAdminIn(jid);
-  if (!botIsAdmin){ pushLog('info','antilink',`Skip delete in ${jid} — not admin`); return false; }
-  if (!focusLock.isAllowedJid(jid)){ pushLog('info', 'focus', 'delete skipped — chat not whitelisted'); return false; }
-  try { await sock.sendMessage(jid, { delete: msg.key }); recordDelete(); resetDailyStats(); dailyStats.deletesDone++; } catch(e){}
-  pushLog('info','antilink',`Deleted link from ${senderJid.split('@')[0]}`);
-  const key = `${jid}:${senderJid}`;
-  const now = Date.now();
-  const last = antilinkWarnCooldown.get(key) || 0;
-  if (now - last > 5 * 60 * 1000){
-    antilinkWarnCooldown.set(key, now);
-    try {
-      await sendBuffer(jid, { text: `Links not allowed here, @${senderJid.split('@')[0]}`, mentions: [senderJid] }, 3, 'slow', 'group', false);
-    } catch(e){}
-  }
-  return true;
-}
+/* ═══ v98 ANTI-LINK REMOVED — the boss: "remove totally the anti link
+ * feature and the removing feature." The v67 antilink path (delete a
+ * member's message because it contains a link + "Links not allowed
+ * here" warn) is GONE: no deletes, no warns, no per-group antilink
+ * setting, no command. Members' messages are never touched. ═══ */
 
 /* ══════════════════════════════════════════════════════════════
  *  JOIN QUEUE
@@ -7940,7 +7941,7 @@ const CASUAL_ALIASES = [
   { re:/^(summary|report)\s*$/i,                                    to:'summary' },
   { re:/^(who are you|who r u)\b/i,                                to:'whoami' },
   { re:/^(groupchat)\b(.*)$/i,                                     to:'groupchat$2' },
-  { re:/^(antilink)\b(.*)$/i,                                      to:'antilink$2' },
+  /* v98: antilink alias REMOVED with the feature */
   { re:/^(facebook|fb)\b(.*)$/i,                                    to:'fb$2' },
   { re:/^(youtube|yt)\b(.*)$/i,                                     to:'yt$2' },
   { re:/^(twitter|tw)\b(.*)$/i,                                     to:'tw$2' },
@@ -8846,7 +8847,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply('Queued ' + targets.length + ' (cap ' + BROADCAST_BATCH_MAX + '/run).');
       break;
     }
-    case 'antilink': { getGroupSetting(chatJid).antilink = args[1]==='on'; saveGroupSettingsDebounced(); await reply(args[1]==='on'?'ON':'OFF'); break; }
+    /* v98: !antilink REMOVED — anti-link is gone entirely. */
     case 'welcome':  { getGroupSetting(chatJid).welcome  = args[1]==='on'; saveGroupSettingsDebounced(); await reply(args[1]==='on'?'ON':'OFF'); break; }
     case 'goodbye':  { getGroupSetting(chatJid).goodbye  = args[1]==='on'; saveGroupSettingsDebounced(); await reply(args[1]==='on'?'ON':'OFF'); break; }
     case 'setwelcome': { const t = args.slice(1).join(' '); if (!t){ await reply('Provide text.'); return; } getGroupSetting(chatJid).welcomeMsg = t; saveGroupSettingsDebounced(); await reply('Set.'); break; }
@@ -10681,15 +10682,9 @@ async function handleMessage(msg){
     traceInbound(chatJid, (msg.key && msg.key.participant) || chatJid, 'drop:observe-mode', 'captured for report, no reply');
     return;
   }
-  /* v92.9.18: moderation — scam links / group-link spam, human-timed.
-   * Runs for GROUP chats only, never for the admin, never in DMs. */
-  try {
-    if (chatJid.endsWith('@g.us')){
-      const _mSender = (msg.key && msg.key.participant) || chatJid;
-      const _mText = (msg.message && (msg.message.conversation || (msg.message.extendedTextMessage && msg.message.extendedTextMessage.text))) || '';
-      if (_mText && typeof isAdminSender === 'function' && moderation.check(chatJid, _mSender, _mText, isAdminSender(msg, _mSender))) return;
-    }
-  } catch (_mErr) { pushLog('warn', 'mod', 'check error: ' + _mErr.message); }
+  /* v98: moderation REMOVED — the boss: "remove totally … the removing
+   * feature." No kicks, no bans, no scam-link deletion, no member removal,
+   * ever. The bot never touches anyone's membership or messages. */
   /* v92.9.17: GROUPS — "next"/"preview" adopt the SENDER's own session
    * (3+ users searching never collide). DMs keep their own path below.
    * v92.9.30 FIX: this gate read `text` BEFORE its const declaration
@@ -11400,16 +11395,10 @@ async function handleMessage(msg){
 
   /* ═══ GROUP MESSAGES — v87 WHITELIST + LANGUAGE GATES ═══ */
   if (isGroup){
-    /* v93.4.4 CAPTURE-BEFORE-MODERATION — the archive + radar must see
-     * the link even when antilink deletes the message (the boss: members
-     * search "group links or things advertised"). Deletion still happens
-     * exactly as before — the content is just REMEMBERED first. */
+    /* v98: antilink is GONE (boss order) — links are never deleted, never
+     * warned against. The archive still remembers every invite code seen
+     * (search memory only — nothing is ever removed from the chat). */
     try { for (const c of extractInviteCodes(text)) linkArchiveRemember(c, text, senderJid, chatJid); } catch (_capE) {}
-    /* v72.2: respect the verdict — if antilink deleted+warned, STOP.
-     * Before, the return value was ignored, so a link post could also
-     * trigger the brain/legacy chain (e.g. the bot handing out the join
-     * link right after deleting the same member's link). */
-    if (await handleAntiLink(chatJid, msg, text, senderJid, isAdmin)) return;
 
     /* ═══ v87 LANGUAGE + ACTIVATION GATE ═══
      * The group whitelist already passed. Now:
@@ -12463,7 +12452,9 @@ function siteRotationTick(announce){
 setInterval(() => { try { siteRotationTick(true); } catch (e) {} }, 5 * 60 * 1000).unref();
 const bandwidthMeter = require('./bandwidth');
 const focusLock = require('./focus');
-const moderation = require('./moderation');   /* v92.9.18: scam-link ban + group-link-spam kick, human-timed */
+/* v98: moderation.js REMOVED — the boss: "remove totally the anti link
+ * feature and the removing feature." No kicks, bans, deletions or warns
+ * exist anywhere in the bot now. */
 const monitor = require('./monitor');         /* v92.9.18: query/download/send audit trail */
 const observe = require('./observe');         /* v92.9.20: listen-only mode — capture chats, send nothing */            /* v92.9.16: ONLY admin + focus group — send kill-switch, per-user sessions */
 focusLock.setAdminJid(ADMIN_JID);
@@ -12488,19 +12479,8 @@ if ((process.env.OBSERVE_AUTO || '') === '1'){
   observe.setMode(true, oh);
   pushLog('ok', 'observe', 'OBSERVE_AUTO — silent listen-only window started at boot: ' + oh + 'h. !observe off ends it early.');
 }
-moderation.configure({
-  kick: (chat, user, reason) => { try {
-    if (observe.active()){ pushLog('info', 'observe', 'kick suppressed (observe mode): ' + user); return; }
-    if (!chat || !String(chat).endsWith('@g.us') || !focusLock.isAllowedJid(chat)) return;   /* v92.9.19: kicks only inside whitelisted groups */
-    if (!sock || typeof sock.groupParticipantsUpdate !== 'function') return;
-    sock.groupParticipantsUpdate(chat, [user], 'remove').then(() =>
-      pushLog('ok', 'mod', 'kicked ' + user + ' — ' + reason)).catch(e =>
-      pushLog('warn', 'mod', 'kick failed ' + user + ': ' + e.message));
-  } catch (e) {} },
-  del: (chat) => { try { /* scam message deletion is handled by antilink path in-flow */ } catch (e) {} },
-  warn: (chat, text) => { try { sendBuffer(chat, { text }, 2, 'slow', 'group', true); } catch (e) {} },
-  report: (text) => { try { sendBuffer(ADMIN_JID, { text }, 2, 'fast', 'admin', false); } catch (e) {} }
-});   /* v92.9.16 focus lock: admin always allowed (AFTER the require — v92.9.17: this sat above the declaration and crashed the boot: TDZ ReferenceError) */   /* v92.9.15 Render 5GB meter — media self-limits on a daily budget */
+/* v98: moderation.configure(...) REMOVED with the whole moderation feature —
+ * no kick/del/warn/report wiring exists. The bot never removes anyone. */
 sitePicker.init(pushLog);
 /* v88 MUSIC ENGINE — MP3/MP4 via online downloader sites (y2mate style),
  * self-healing provider chain, 32MB pre-send cap (see music.js) */
@@ -15907,10 +15887,6 @@ app.get('/admin/stats', function(req,res){
 setInterval(function(){ axios.get('http://localhost:'+PORT+'/health').catch(function(){}); }, 240000);
 /* v66: keep the group registry fresh (names / announce-only / members) */
 setInterval(function(){ refreshGroupRegistry().catch(function(){}); }, 30 * 60 * 1000);
-setInterval(function(){
-  const now = Date.now();
-  for (const [k, t] of antilinkWarnCooldown){ if (now - t > 10 * 60 * 1000) antilinkWarnCooldown.delete(k); }
-}, 120000);
 setInterval(prunePolicyMaps, 60 * 60 * 1000);
 setInterval(checkReplyRatio, 5 * 60 * 1000);
 

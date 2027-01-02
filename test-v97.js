@@ -56,9 +56,36 @@ check('cooldown bypass only for the admin', /if \(!admin && Date\.now\(\) - \(li
 console.log('\n── 3. FIVE-FOLD SEND CHECK IS REAL ──');
 check('numbered checks array (1/5..4/5)', /\['1\/5 known',/.test(srv) && /\['4\/5 focus',/.test(srv));
 check('failures are named and refused', srv.includes("'five-fold: '"));
-check('VERIFIED stamp only prints after all checks pass', /const failed = checks\.filter\(c => !c\[1\]\)\.map\(c => c\[0\]\);[\s\S]{0,200}if \(failed\.length\)/.test(srv));
+check('VERIFIED stamp only prints after all checks pass', /const failed = \[\];[\s\S]{0,200}if \(!a\[i\]\[1\] \|\| !b\[i\]\[1\]\) failed\.push[\s\S]{0,400}const ok = failed\.length === 0;[\s\S]{0,900}pushLog\(ok \? 'info' : 'warn'/.test(srv));
 
-/* ── Part 2: the 5-FA decision logic, standalone ─────────────────────── */
+console.log('\n── 3b. v98 ANTI-LINK + MEMBER-REMOVAL FEATURES REMOVED ──');
+check('handleAntiLink function gone', !srv.includes('async function handleAntiLink('));
+check('antilink call site gone', !/await handleAntiLink\(/.test(srv));
+check('!antilink command case gone', !/case 'antilink'/.test(srv));
+check('antilink casual alias gone', !/\{\s*re:\/\^\(antilink\)/.test(srv));
+check('antilink default setting gone', !srv.includes('antilink:true'));
+check('antilinkWarnCooldown gone (decl + sweep)', !srv.includes('antilinkWarnCooldown'));
+check('delete-rate-cap dead code gone', !srv.includes('function deleteAllowed(') && !srv.includes('function recordDelete('));
+check('moderation require gone', !srv.includes("require('./moderation')"));
+check('moderation.check call gone', !/moderation\.check\(/.test(srv));
+check('moderation.configure wiring gone (code, not comments)', !srv.includes('moderation.configure({'));
+check('moderation.js file deleted', !fs.existsSync(path.join(__dirname, 'moderation.js')));
+check('no kick wiring anywhere (groupParticipantsUpdate remove)', !/groupParticipantsUpdate\((chat|jid), \[user\], 'remove'/.test(srv));
+check('no message deletion of member posts', !/sendMessage\(jid, \{ delete: msg\.key \}\)/.test(srv));
+
+console.log('\n── 3c. v98 EVERY-SEND 5-FA (before every single thing sent) ──');
+check('verifyEverySend engine exists', srv.includes('function verifyEverySend('));
+check('fiveSendChecks for groups AND DMs', /\['1\/5 known',/.test(srv) && /\['1\/5 dm-allow',/.test(srv));
+check('the SAME four checks run TWICE (verify again)', /const a = fiveSendChecks\(jid, taskType, isAdminSend, opts\);[\s\S]{0,80}const b = fiveSendChecks\(jid, taskType, isAdminSend, opts\);/.test(srv));
+check('no 60s throttle — every send verified individually', !/verifyLedgerAt\.(get|set)\(/.test(srv));
+check('every-send block covers group AND DM jids', /\/\(s\\\.whatsapp\\\.net\|@lid\|@g\\\.us\)\$\/\.test\(jid\)/.test(srv));
+check('per-send stamp with ledger seq number', /'✅ 5\/5 VERIFIED SEND #' \+ sendLedger\.length/.test(srv));
+check('blocked sends stamped too (⛔ 5/5 REFUSED)', srv.includes("'⛔ 5/5 REFUSED → \"'"));
+check('send ledger persisted (last 200)', srv.includes('SEND_LEDGER_FILE') && srv.includes('sendLedgerSave()'));
+check('content kind recorded in the proof trail', srv.includes('function sendContentKind('));
+check('five-fold rejection named per failed factor', /return Promise\.reject\(new Error\('five-fold: ' \+ _v5\.failed\.join/.test(srv));
+
+/* ── Part 2: the 3-FA decision logic, standalone ─────────────────────── */
 console.log('\n── 4. 5-FA LOGIC (stubbed sock/accessCtl) ──');
 /* The five factors, replicated exactly as server.js computes them, with
  * the same window/cooldown rules, so the DECISIONS are testable without

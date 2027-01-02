@@ -63,7 +63,7 @@ function unitChecks(){
   ok('U1c · the 5 oldest are cut', !/memword 0 zzz0/.test(prompt) && !/memword 4 zzz4/.test(prompt), '');
   ok('U2a · brain knows EVERY world language', /EVERY language on earth/.test(brain.BASE_SYS), '');
   ok('U2b · concrete languages named (Arabic, Chinese, Swahili, Persian…)', /Arabic/.test(brain.BASE_SYS) && /Chinese/.test(brain.BASE_SYS) && /Swahili/.test(brain.BASE_SYS) && /Persian/.test(brain.BASE_SYS), '');
-  ok('U2c · group mode replies in the member\'s language', /ALWAYS in the language of the member/.test(brain.GROUP_SYS), '');
+  ok('U2c · group mode replies in the language the group speaks (v94.3 rolling-window rule)', /LANGUAGE THE GROUP SPEAKS/.test(brain.GROUP_SYS) && /dominant language/.test(brain.GROUP_SYS), '');
   ok('U2d · any-language media wishes map to downloads', /أرسل لي صور/.test(brain.GROUP_SYS) && /envoie-moi des gifs/.test(brain.GROUP_SYS), '');
   const dec = brain.sanitizeDec({ action: 'command', command: 'infinity', args: 'off' }, 'admin');
   ok('U3 · !infinity is a valid brain command', !!dec && dec.command === 'infinity', JSON.stringify(dec));

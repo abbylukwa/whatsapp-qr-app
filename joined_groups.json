@@ -1,8 +1,1276 @@
 [
- {
-  "jid": "120363428275203283@g.us",
-  "name": "Movies",
-  "joinedAt": 1798740549491,
-  "discovered": false
- }
+  {
+    "jid": "120363428275203283@g.us",
+    "name": "Movies",
+    "joinedAt": 1798740549491,
+    "discovered": false,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000001@g.us",
+    "name": "Main Loadtest",
+    "joinedAt": 1798886294608,
+    "discovered": false,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000012@g.us",
+    "name": "Other 1",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000022@g.us",
+    "name": "Other 2",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000032@g.us",
+    "name": "Other 3",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000042@g.us",
+    "name": "Other 4",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000052@g.us",
+    "name": "Other 5",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "120000000000062@g.us",
+    "name": "Other 6",
+    "joinedAt": 1798886294608,
+    "discovered": true,
+    "lastGreetedAt": null
+  },
+  {
+    "jid": "1209990011933@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886206259,
+    "discovered": false,
+    "lastGreetedAt": 1798886206259
+  },
+  {
+    "jid": "1209990011815@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884123185,
+    "discovered": false,
+    "lastGreetedAt": 1798884123185
+  },
+  {
+    "jid": "1209990011792@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886011251,
+    "discovered": false,
+    "lastGreetedAt": 1798886011251
+  },
+  {
+    "jid": "1209990011849@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884133185,
+    "discovered": false,
+    "lastGreetedAt": 1798884133185
+  },
+  {
+    "jid": "1209990011830@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884138185,
+    "discovered": false,
+    "lastGreetedAt": 1798884138185
+  },
+  {
+    "jid": "1209990011880@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884623916,
+    "discovered": false,
+    "lastGreetedAt": 1798884623916
+  },
+  {
+    "jid": "1209990011919@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884149726,
+    "discovered": false,
+    "lastGreetedAt": 1798884149726
+  },
+  {
+    "jid": "1209990011731@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884159727,
+    "discovered": false,
+    "lastGreetedAt": 1798884159727
+  },
+  {
+    "jid": "1209990011842@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885956248,
+    "discovered": false,
+    "lastGreetedAt": 1798885956248
+  },
+  {
+    "jid": "1209990011993@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884174727,
+    "discovered": false,
+    "lastGreetedAt": 1798884174727
+  },
+  {
+    "jid": "1209990012024@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884184728,
+    "discovered": false,
+    "lastGreetedAt": 1798884184728
+  },
+  {
+    "jid": "1209990011754@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884189729,
+    "discovered": false,
+    "lastGreetedAt": 1798884189729
+  },
+  {
+    "jid": "1209990011764@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884463921,
+    "discovered": false,
+    "lastGreetedAt": 1798884463921
+  },
+  {
+    "jid": "1209990011918@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884199729,
+    "discovered": false,
+    "lastGreetedAt": 1798884199729
+  },
+  {
+    "jid": "1209990011986@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884204729,
+    "discovered": false,
+    "lastGreetedAt": 1798884204729
+  },
+  {
+    "jid": "1209990012006@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884209730,
+    "discovered": false,
+    "lastGreetedAt": 1798884209730
+  },
+  {
+    "jid": "1209990011775@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885086211,
+    "discovered": false,
+    "lastGreetedAt": 1798885086211
+  },
+  {
+    "jid": "1209990011801@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884219733,
+    "discovered": false,
+    "lastGreetedAt": 1798884219733
+  },
+  {
+    "jid": "1209990012028@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884224733,
+    "discovered": false,
+    "lastGreetedAt": 1798884224733
+  },
+  {
+    "jid": "1209990011744@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884240025,
+    "discovered": false,
+    "lastGreetedAt": 1798884240025
+  },
+  {
+    "jid": "1209990011857@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886663224,
+    "discovered": false,
+    "lastGreetedAt": 1798886663224
+  },
+  {
+    "jid": "1209990012040@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886116252,
+    "discovered": false,
+    "lastGreetedAt": 1798886116252
+  },
+  {
+    "jid": "1209990011929@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884255025,
+    "discovered": false,
+    "lastGreetedAt": 1798884255025
+  },
+  {
+    "jid": "1209990011870@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884473923,
+    "discovered": false,
+    "lastGreetedAt": 1798884473923
+  },
+  {
+    "jid": "1209990011720@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884268819,
+    "discovered": false,
+    "lastGreetedAt": 1798884268819
+  },
+  {
+    "jid": "1209990011994@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884448921,
+    "discovered": false,
+    "lastGreetedAt": 1798884448921
+  },
+  {
+    "jid": "1209990011944@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884283819,
+    "discovered": false,
+    "lastGreetedAt": 1798884283819
+  },
+  {
+    "jid": "1209990011860@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884288820,
+    "discovered": false,
+    "lastGreetedAt": 1798884288820
+  },
+  {
+    "jid": "1209990011947@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886016251,
+    "discovered": false,
+    "lastGreetedAt": 1798886016251
+  },
+  {
+    "jid": "1209990011888@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884313080,
+    "discovered": false,
+    "lastGreetedAt": 1798884313080
+  },
+  {
+    "jid": "1209990012096@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884318080,
+    "discovered": false,
+    "lastGreetedAt": 1798884318080
+  },
+  {
+    "jid": "1209990011927@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886156254,
+    "discovered": false,
+    "lastGreetedAt": 1798886156254
+  },
+  {
+    "jid": "1209990011756@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884336475,
+    "discovered": false,
+    "lastGreetedAt": 1798884336475
+  },
+  {
+    "jid": "1209990011680@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884341473,
+    "discovered": false,
+    "lastGreetedAt": 1798884341473
+  },
+  {
+    "jid": "1209990011788@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884351473,
+    "discovered": false,
+    "lastGreetedAt": 1798884351473
+  },
+  {
+    "jid": "1209990011967@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886388212,
+    "discovered": false,
+    "lastGreetedAt": 1798886388212
+  },
+  {
+    "jid": "1209990011802@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884366474,
+    "discovered": false,
+    "lastGreetedAt": 1798884366474
+  },
+  {
+    "jid": "1209990011778@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884371474,
+    "discovered": false,
+    "lastGreetedAt": 1798884371474
+  },
+  {
+    "jid": "1209990011894@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884376475,
+    "discovered": false,
+    "lastGreetedAt": 1798884376475
+  },
+  {
+    "jid": "1209990011851@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885096212,
+    "discovered": false,
+    "lastGreetedAt": 1798885096212
+  },
+  {
+    "jid": "1209990011807@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884386475,
+    "discovered": false,
+    "lastGreetedAt": 1798884386475
+  },
+  {
+    "jid": "1209990011702@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884391474,
+    "discovered": false,
+    "lastGreetedAt": 1798884391474
+  },
+  {
+    "jid": "1209990011773@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884396475,
+    "discovered": false,
+    "lastGreetedAt": 1798884396475
+  },
+  {
+    "jid": "1209990011935@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886161254,
+    "discovered": false,
+    "lastGreetedAt": 1798886161254
+  },
+  {
+    "jid": "1209990011787@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884406475,
+    "discovered": false,
+    "lastGreetedAt": 1798884406475
+  },
+  {
+    "jid": "1209990011979@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884411475,
+    "discovered": false,
+    "lastGreetedAt": 1798884411475
+  },
+  {
+    "jid": "1209990011913@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885996248,
+    "discovered": false,
+    "lastGreetedAt": 1798885996248
+  },
+  {
+    "jid": "1209990012051@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884426475,
+    "discovered": false,
+    "lastGreetedAt": 1798884426475
+  },
+  {
+    "jid": "1209990011846@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884431474,
+    "discovered": false,
+    "lastGreetedAt": 1798884431474
+  },
+  {
+    "jid": "1209990011805@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884436474,
+    "discovered": false,
+    "lastGreetedAt": 1798884436474
+  },
+  {
+    "jid": "1209990011845@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886266261,
+    "discovered": false,
+    "lastGreetedAt": 1798886266261
+  },
+  {
+    "jid": "1209990012015@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884478923,
+    "discovered": false,
+    "lastGreetedAt": 1798884478923
+  },
+  {
+    "jid": "1209990011742@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884884233,
+    "discovered": false,
+    "lastGreetedAt": 1798884884233
+  },
+  {
+    "jid": "1209990011868@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886101251,
+    "discovered": false,
+    "lastGreetedAt": 1798886101251
+  },
+  {
+    "jid": "1209990011733@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884493923,
+    "discovered": false,
+    "lastGreetedAt": 1798884493923
+  },
+  {
+    "jid": "1209990011838@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884498924,
+    "discovered": false,
+    "lastGreetedAt": 1798884498924
+  },
+  {
+    "jid": "1209990011808@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886548220,
+    "discovered": false,
+    "lastGreetedAt": 1798886548220
+  },
+  {
+    "jid": "1209990012072@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884513923,
+    "discovered": false,
+    "lastGreetedAt": 1798884513923
+  },
+  {
+    "jid": "1209990011890@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886648222,
+    "discovered": false,
+    "lastGreetedAt": 1798886648222
+  },
+  {
+    "jid": "1209990011831@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884523925,
+    "discovered": false,
+    "lastGreetedAt": 1798884523925
+  },
+  {
+    "jid": "1209990011844@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884528926,
+    "discovered": false,
+    "lastGreetedAt": 1798884528926
+  },
+  {
+    "jid": "1209990011726@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884538925,
+    "discovered": false,
+    "lastGreetedAt": 1798884538925
+  },
+  {
+    "jid": "1209990011884@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884543925,
+    "discovered": false,
+    "lastGreetedAt": 1798884543925
+  },
+  {
+    "jid": "1209990011797@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885981249,
+    "discovered": false,
+    "lastGreetedAt": 1798885981249
+  },
+  {
+    "jid": "1209990012023@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884558916,
+    "discovered": false,
+    "lastGreetedAt": 1798884558916
+  },
+  {
+    "jid": "1209990011829@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884563915,
+    "discovered": false,
+    "lastGreetedAt": 1798884563915
+  },
+  {
+    "jid": "1209990011810@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884568915,
+    "discovered": false,
+    "lastGreetedAt": 1798884568915
+  },
+  {
+    "jid": "1209990011916@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884874231,
+    "discovered": false,
+    "lastGreetedAt": 1798884874231
+  },
+  {
+    "jid": "1209990011874@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885926245,
+    "discovered": false,
+    "lastGreetedAt": 1798885926245
+  },
+  {
+    "jid": "1209990011761@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884588916,
+    "discovered": false,
+    "lastGreetedAt": 1798884588916
+  },
+  {
+    "jid": "1209990011922@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886241260,
+    "discovered": false,
+    "lastGreetedAt": 1798886241260
+  },
+  {
+    "jid": "1209990011821@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884814225,
+    "discovered": false,
+    "lastGreetedAt": 1798884814225
+  },
+  {
+    "jid": "1209990011728@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884603916,
+    "discovered": false,
+    "lastGreetedAt": 1798884603916
+  },
+  {
+    "jid": "1209990011859@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886031252,
+    "discovered": false,
+    "lastGreetedAt": 1798886031252
+  },
+  {
+    "jid": "1209990011970@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884613915,
+    "discovered": false,
+    "lastGreetedAt": 1798884613915
+  },
+  {
+    "jid": "1209990011780@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884618916,
+    "discovered": false,
+    "lastGreetedAt": 1798884618916
+  },
+  {
+    "jid": "1209990011839@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884633915,
+    "discovered": false,
+    "lastGreetedAt": 1798884633915
+  },
+  {
+    "jid": "1209990011865@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884638915,
+    "discovered": false,
+    "lastGreetedAt": 1798884638915
+  },
+  {
+    "jid": "1209990011998@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884643916,
+    "discovered": false,
+    "lastGreetedAt": 1798884643916
+  },
+  {
+    "jid": "1209990011963@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884658915,
+    "discovered": false,
+    "lastGreetedAt": 1798884658915
+  },
+  {
+    "jid": "1209990011855@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886136252,
+    "discovered": false,
+    "lastGreetedAt": 1798886136252
+  },
+  {
+    "jid": "1209990011996@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884869231,
+    "discovered": false,
+    "lastGreetedAt": 1798884869231
+  },
+  {
+    "jid": "1209990011923@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884789224,
+    "discovered": false,
+    "lastGreetedAt": 1798884789224
+  },
+  {
+    "jid": "1209990011823@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884864231,
+    "discovered": false,
+    "lastGreetedAt": 1798884864231
+  },
+  {
+    "jid": "1209990011686@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884804225,
+    "discovered": false,
+    "lastGreetedAt": 1798884804225
+  },
+  {
+    "jid": "1209990011770@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884809224,
+    "discovered": false,
+    "lastGreetedAt": 1798884809224
+  },
+  {
+    "jid": "1209990011835@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884819225,
+    "discovered": false,
+    "lastGreetedAt": 1798884819225
+  },
+  {
+    "jid": "1209990012013@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884824224,
+    "discovered": false,
+    "lastGreetedAt": 1798884824224
+  },
+  {
+    "jid": "1209990011956@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886191257,
+    "discovered": false,
+    "lastGreetedAt": 1798886191257
+  },
+  {
+    "jid": "1209990011975@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884854226,
+    "discovered": false,
+    "lastGreetedAt": 1798884854226
+  },
+  {
+    "jid": "1209990012005@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884879232,
+    "discovered": false,
+    "lastGreetedAt": 1798884879232
+  },
+  {
+    "jid": "1209990011707@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884894233,
+    "discovered": false,
+    "lastGreetedAt": 1798884894233
+  },
+  {
+    "jid": "1209990011822@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884899233,
+    "discovered": false,
+    "lastGreetedAt": 1798884899233
+  },
+  {
+    "jid": "1209990012215@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884904234,
+    "discovered": false,
+    "lastGreetedAt": 1798884904234
+  },
+  {
+    "jid": "1209990011795@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886313212,
+    "discovered": false,
+    "lastGreetedAt": 1798886313212
+  },
+  {
+    "jid": "1209990011826@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886201258,
+    "discovered": false,
+    "lastGreetedAt": 1798886201258
+  },
+  {
+    "jid": "1209990011685@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884929238,
+    "discovered": false,
+    "lastGreetedAt": 1798884929238
+  },
+  {
+    "jid": "1209990011772@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886303212,
+    "discovered": false,
+    "lastGreetedAt": 1798886303212
+  },
+  {
+    "jid": "1209990011879@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886538221,
+    "discovered": false,
+    "lastGreetedAt": 1798886538221
+  },
+  {
+    "jid": "1209990011843@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886171255,
+    "discovered": false,
+    "lastGreetedAt": 1798886171255
+  },
+  {
+    "jid": "1209990011982@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885044241,
+    "discovered": false,
+    "lastGreetedAt": 1798885044241
+  },
+  {
+    "jid": "1209990011739@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884964239,
+    "discovered": false,
+    "lastGreetedAt": 1798884964239
+  },
+  {
+    "jid": "1209990012018@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884974240,
+    "discovered": false,
+    "lastGreetedAt": 1798884974240
+  },
+  {
+    "jid": "1209990011871@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886111252,
+    "discovered": false,
+    "lastGreetedAt": 1798886111252
+  },
+  {
+    "jid": "1209990011827@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884989239,
+    "discovered": false,
+    "lastGreetedAt": 1798884989239
+  },
+  {
+    "jid": "1209990011899@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884994239,
+    "discovered": false,
+    "lastGreetedAt": 1798884994239
+  },
+  {
+    "jid": "1209990011774@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798884999240,
+    "discovered": false,
+    "lastGreetedAt": 1798884999240
+  },
+  {
+    "jid": "1209990011897@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885004240,
+    "discovered": false,
+    "lastGreetedAt": 1798885004240
+  },
+  {
+    "jid": "1209990011946@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885014240,
+    "discovered": false,
+    "lastGreetedAt": 1798885014240
+  },
+  {
+    "jid": "1209990011848@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885019240,
+    "discovered": false,
+    "lastGreetedAt": 1798885019240
+  },
+  {
+    "jid": "1209990011811@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885029240,
+    "discovered": false,
+    "lastGreetedAt": 1798885029240
+  },
+  {
+    "jid": "1209990011856@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885034241,
+    "discovered": false,
+    "lastGreetedAt": 1798885034241
+  },
+  {
+    "jid": "1209990011837@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886438217,
+    "discovered": false,
+    "lastGreetedAt": 1798886438217
+  },
+  {
+    "jid": "1209990011863@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885076213,
+    "discovered": false,
+    "lastGreetedAt": 1798885076213
+  },
+  {
+    "jid": "1209990011862@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885081212,
+    "discovered": false,
+    "lastGreetedAt": 1798885081212
+  },
+  {
+    "jid": "1209990012008@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885101211,
+    "discovered": false,
+    "lastGreetedAt": 1798885101211
+  },
+  {
+    "jid": "1209990011690@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885111211,
+    "discovered": false,
+    "lastGreetedAt": 1798885111211
+  },
+  {
+    "jid": "1209990011990@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885931245,
+    "discovered": false,
+    "lastGreetedAt": 1798885931245
+  },
+  {
+    "jid": "1209990011964@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886633222,
+    "discovered": false,
+    "lastGreetedAt": 1798886633222
+  },
+  {
+    "jid": "1209990012020@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886308211,
+    "discovered": false,
+    "lastGreetedAt": 1798886308211
+  },
+  {
+    "jid": "1209990012045@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885946247,
+    "discovered": false,
+    "lastGreetedAt": 1798885946247
+  },
+  {
+    "jid": "1209990011804@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885951248,
+    "discovered": false,
+    "lastGreetedAt": 1798885951248
+  },
+  {
+    "jid": "1209990011753@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885971248,
+    "discovered": false,
+    "lastGreetedAt": 1798885971248
+  },
+  {
+    "jid": "1209990011945@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885976248,
+    "discovered": false,
+    "lastGreetedAt": 1798885976248
+  },
+  {
+    "jid": "1209990011706@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798885991248,
+    "discovered": false,
+    "lastGreetedAt": 1798885991248
+  },
+  {
+    "jid": "1209990011785@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886463218,
+    "discovered": false,
+    "lastGreetedAt": 1798886463218
+  },
+  {
+    "jid": "1209990011833@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886021251,
+    "discovered": false,
+    "lastGreetedAt": 1798886021251
+  },
+  {
+    "jid": "1209990011895@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886041252,
+    "discovered": false,
+    "lastGreetedAt": 1798886041252
+  },
+  {
+    "jid": "1209990011905@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886478219,
+    "discovered": false,
+    "lastGreetedAt": 1798886478219
+  },
+  {
+    "jid": "1209990011861@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886066251,
+    "discovered": false,
+    "lastGreetedAt": 1798886066251
+  },
+  {
+    "jid": "1209990011777@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886076251,
+    "discovered": false,
+    "lastGreetedAt": 1798886076251
+  },
+  {
+    "jid": "1209990011729@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886086251,
+    "discovered": false,
+    "lastGreetedAt": 1798886086251
+  },
+  {
+    "jid": "1209990011776@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886448217,
+    "discovered": false,
+    "lastGreetedAt": 1798886448217
+  },
+  {
+    "jid": "1209990011858@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886096251,
+    "discovered": false,
+    "lastGreetedAt": 1798886096251
+  },
+  {
+    "jid": "1209990011743@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886106252,
+    "discovered": false,
+    "lastGreetedAt": 1798886106252
+  },
+  {
+    "jid": "1209990011745@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886121252,
+    "discovered": false,
+    "lastGreetedAt": 1798886121252
+  },
+  {
+    "jid": "1209990011930@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886126252,
+    "discovered": false,
+    "lastGreetedAt": 1798886126252
+  },
+  {
+    "jid": "1209990011817@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886131252,
+    "discovered": false,
+    "lastGreetedAt": 1798886131252
+  },
+  {
+    "jid": "1209990011951@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886558220,
+    "discovered": false,
+    "lastGreetedAt": 1798886558220
+  },
+  {
+    "jid": "1209990012003@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886146252,
+    "discovered": false,
+    "lastGreetedAt": 1798886146252
+  },
+  {
+    "jid": "1209990011828@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886176255,
+    "discovered": false,
+    "lastGreetedAt": 1798886176255
+  },
+  {
+    "jid": "1209990011876@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886181255,
+    "discovered": false,
+    "lastGreetedAt": 1798886181255
+  },
+  {
+    "jid": "1209990011803@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886186256,
+    "discovered": false,
+    "lastGreetedAt": 1798886186256
+  },
+  {
+    "jid": "1209990011912@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886216259,
+    "discovered": false,
+    "lastGreetedAt": 1798886216259
+  },
+  {
+    "jid": "1209990011954@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886221260,
+    "discovered": false,
+    "lastGreetedAt": 1798886221260
+  },
+  {
+    "jid": "1209990012016@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886226260,
+    "discovered": false,
+    "lastGreetedAt": 1798886226260
+  },
+  {
+    "jid": "1209990012010@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886231260,
+    "discovered": false,
+    "lastGreetedAt": 1798886231260
+  },
+  {
+    "jid": "1209990011872@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886236261,
+    "discovered": false,
+    "lastGreetedAt": 1798886236261
+  },
+  {
+    "jid": "1209990011955@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886251260,
+    "discovered": false,
+    "lastGreetedAt": 1798886251260
+  },
+  {
+    "jid": "1209990012059@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886256260,
+    "discovered": false,
+    "lastGreetedAt": 1798886256260
+  },
+  {
+    "jid": "1209990011765@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886643223,
+    "discovered": false,
+    "lastGreetedAt": 1798886643223
+  },
+  {
+    "jid": "1209990011932@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886271261,
+    "discovered": false,
+    "lastGreetedAt": 1798886271261
+  },
+  {
+    "jid": "1209990011825@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886276261,
+    "discovered": false,
+    "lastGreetedAt": 1798886276261
+  },
+  {
+    "jid": "1209990011760@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886286260,
+    "discovered": false,
+    "lastGreetedAt": 1798886286260
+  },
+  {
+    "jid": "1209990012025@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886298213,
+    "discovered": false,
+    "lastGreetedAt": 1798886298213
+  },
+  {
+    "jid": "1209990011766@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886323211,
+    "discovered": false,
+    "lastGreetedAt": 1798886323211
+  },
+  {
+    "jid": "1209990012117@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886373212,
+    "discovered": false,
+    "lastGreetedAt": 1798886373212
+  },
+  {
+    "jid": "1209990011734@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886383212,
+    "discovered": false,
+    "lastGreetedAt": 1798886383212
+  },
+  {
+    "jid": "1209990011985@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886443218,
+    "discovered": false,
+    "lastGreetedAt": 1798886443218
+  },
+  {
+    "jid": "1209990012092@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886473219,
+    "discovered": false,
+    "lastGreetedAt": 1798886473219
+  },
+  {
+    "jid": "1209990012036@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886483218,
+    "discovered": false,
+    "lastGreetedAt": 1798886483218
+  },
+  {
+    "jid": "1209990011900@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886543221,
+    "discovered": false,
+    "lastGreetedAt": 1798886543221
+  },
+  {
+    "jid": "1209990012089@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886563221,
+    "discovered": false,
+    "lastGreetedAt": 1798886563221
+  },
+  {
+    "jid": "1209990011901@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886573220,
+    "discovered": false,
+    "lastGreetedAt": 1798886573220
+  },
+  {
+    "jid": "1209990011983@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886583220,
+    "discovered": false,
+    "lastGreetedAt": 1798886583220
+  },
+  {
+    "jid": "1209990011891@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886588220,
+    "discovered": false,
+    "lastGreetedAt": 1798886588220
+  },
+  {
+    "jid": "1209990011864@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886593220,
+    "discovered": false,
+    "lastGreetedAt": 1798886593220
+  },
+  {
+    "jid": "1209990011800@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886603222,
+    "discovered": false,
+    "lastGreetedAt": 1798886603222
+  },
+  {
+    "jid": "1209990011866@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886613223,
+    "discovered": false,
+    "lastGreetedAt": 1798886613223
+  },
+  {
+    "jid": "1209990011605@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886618222,
+    "discovered": false,
+    "lastGreetedAt": 1798886618222
+  },
+  {
+    "jid": "1209990012009@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886623222,
+    "discovered": false,
+    "lastGreetedAt": 1798886623222
+  },
+  {
+    "jid": "1209990011892@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886638223,
+    "discovered": false,
+    "lastGreetedAt": 1798886638223
+  },
+  {
+    "jid": "1209990011832@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886653222,
+    "discovered": false,
+    "lastGreetedAt": 1798886653222
+  },
+  {
+    "jid": "1209990011909@g.us",
+    "name": "Group 120999",
+    "joinedAt": 1798886658223,
+    "discovered": false,
+    "lastGreetedAt": 1798886658223
+  }
 ]

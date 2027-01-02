@@ -389,8 +389,8 @@ async function main() {
     assert(F.isAllowedJid(undefined) === false && F.isAllowedJid('') === false, 'garbage refused');
     F.addFocusJid('120363029999999@g.us');
     assert(F.isAllowedJid('120363029999999@g.us') === true, 'resolved focus group allowed');
-    assert(F.capVideoCount(10) === 2, 'video cap = 2');
-    assert(F.capVideoCount(1) === 1 && F.capVideoCount(0) === 2, 'cap floor 1, default 2');
+    assert(F.capVideoCount(10) === 10, 'v102: explicit counts honoured (max 10)');
+    assert(F.capVideoCount(4) === 4 && F.capVideoCount(1) === 1 && F.capVideoCount(0) === 2, 'explicit 4 = 4 · floor 1 · default 2');
     assert(F.detectSpec('send latina video') === 'video', 'en video spec');
     assert(F.detectSpec('بفرست لاتین ویدیو') === 'video', 'fa video spec');
     assert(F.detectSpec('envía latina foto') === 'image', 'es image spec');

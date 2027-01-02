@@ -207,7 +207,7 @@ function adoptUserSession(chatJid, userJid, adopt){
   if (typeof adopt === 'function') adopt(chatJid, st);
   return st;
 }
-function capVideoCount(n){ return Math.max(1, Math.min(parseInt(n || 2, 10) || 2, 2)); }   /* the boss: 2 videos */
+function capVideoCount(n){ return Math.max(1, Math.min(parseInt(n || 2, 10) || 2, 10)); }   /* v102: explicit counts honoured (nsfw.play q 4 → 4 videos); default stays 2 */
 
 /* ── parsers (any language) ────────────────────────────────────── */
 /* media-type spec words: English, Persian, Spanish, Portuguese, French,

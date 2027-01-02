@@ -1914,8 +1914,8 @@ radar.init({ log: pushLog });
  * first connect (TUTORIAL_ON_BOOT=0 disables), and on demand: !tutorial ═══ */
 const adminTutorial = require('./admin-tutorial');
 let tutorialArmed = false;
-async function sendAdminTutorial(reason){
-  pushLog('info', 'tutorial', 'sending tutorial card to admin (' + reason + ')');
+async function sendAdminTutorial(reason, skipTest){
+  pushLog('info', 'tutorial', 'sending tutorial card to admin (' + reason + ')' + (skipTest ? ' — function test SKIPPED (v102: no deploy tests at boot, on-demand only)' : ''));
   const st = {};
   try { st.registry = (siteHealth.registry() || []).length; } catch (e) {}
   try { const s = siteHealth.summary(); st.alive = s.alive; } catch (e) {}
@@ -1928,6 +1928,13 @@ async function sendAdminTutorial(reason){
   try {
     await sendBuffer(ADMIN_JID, { text: adminTutorial.buildTutorial(st) }, 2, 'fast', 'admin', false, { adminTrigger: true });
     sentOk = true;
+    /* v102 — the boss: "remove all the deploy tests and deploy messages."
+     * The boot-time FUNCTION TEST card was the last deploy test: it now
+     * runs ONLY on the boss's explicit !tutorial command. */
+    if (skipTest){
+      pushLog('success', 'tutorial', 'tutorial card sent to admin (' + reason + ') — no function test (on-demand only)');
+      return;
+    }
     pushLog('success', 'tutorial', 'tutorial card sent to admin (' + reason + ') — running the function test');
     const t = await adminTutorial.runFunctionTest({
       scraperUrl: () => SCRAPER_URL,
@@ -1965,7 +1972,7 @@ function armAdminTutorial(){
       pushLog('info', 'tutorial', 'boot tutorial suppressed — already sent ' + bootNotifySuppressedMin('tutorial') + 'min ago (!tutorial forces it)');
       return;
     }
-    sendAdminTutorial('boot').then(() => { try { bootNotifyMark('tutorial'); } catch (e) {} })
+    sendAdminTutorial('boot', true).then(() => { try { bootNotifyMark('tutorial'); } catch (e) {} })
       .catch(e => pushLog('warn', 'tutorial', 'boot: ' + e.message));
   }, 45000).unref?.();
 }
@@ -3360,15 +3367,21 @@ async function sendRelevantBatch(chatJid, count, opts = {}){
       let albumSent = 0;
       const albumSet = await gatherAlbumPhotos(st.results, n);
       if (albumSet && albumSet.length >= 3){
+        /* v102 EXACT COUNT — the boss: "nsfw.play query 4 then sends the 4
+         * videos and to do the same with gifs pics." An explicit count is
+         * the contract: "nsfw.see x 4" = 4 photos, not the whole album. */
         albumSent = await sendPhotoAlbum(chatJid, albumSet, opts.caption || '', {
-          max: Math.min(10, Math.max(n, albumSet.length)), taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
+          max: (opts.explicitCount > 0) ? Math.min(albumSet.length, Math.max(3, opts.explicitCount))
+                                        : Math.min(10, Math.max(n, albumSet.length)),
+          taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
           priority: opts.priority || 3, lane: opts.lane || 'slow'
         });
         if (albumSent) pushLog('success', 'media', 'Album mode: ONE gallery set (' + albumSent + ' photos)');
       }
       if (!albumSent){
         albumSent = await sendPhotoAlbum(chatJid, slice, opts.caption || '', {
-          max: n, taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
+          max: (opts.explicitCount > 0) ? Math.max(3, opts.explicitCount) : n,
+          taskType: opts.taskType || 'group', nsfw: st.nsfw === true || opts.nsfw === true,
           priority: opts.priority || 3, lane: opts.lane || 'slow'
         });
       }
@@ -6029,6 +6042,181 @@ async function generateGoodbye(userName){
   if (ai && !containsForbidden(ai)) return informalize(ai);
   return `${userName} left.`;
 }
+/* ═══ v102 JOIN SHOW — the boss: "tell the person how to download the
+ * media and do searches … the membership privileges after every 6 joins …
+ * after every join send 4 videos like long ones from a classy site …
+ * the more people join the group per minute the less the auto videos are
+ * posted in the group per time interval."
+ *  · EVERY join feeds the rate: bot auto-joins, manual !join, and member
+ *    joins into the MAIN group.
+ *  · A join schedules a SHOW: 4 LONG videos (v101 long-first ranking over
+ *    the classy HD pool) posted into the MAIN group, 25-40s apart.
+ *  · ADAPTIVE THROTTLE: the wait between shows GROWS with the join rate —
+ *    quiet (≤1 join/min) → a show roughly every 8 min; busy (≥6 joins/min)
+ *    → hours between shows, so arriving people are never flooded.
+ *  · EVERY 6th join also posts the MEMBERSHIP PRIVILEGES card (how to
+ *    search, how to download, what membership gives). ═══ */
+const joinShow = (function(){
+  const WINDOW_MS    = 10 * 60 * 1000;      /* join-rate window */
+  const SHOW_VIDEOS  = 4;                   /* the boss's "4 videos" */
+  const PRIV_EVERY   = 6;                   /* "membership privileges after every 6 joins" */
+  const PRIV_MIN_GAP = 15 * 60 * 1000;      /* but never two cards within 15 min */
+  /* classy HD pool — the tasteful long-form sites, rotated per show */
+  const CLASSY_SITES  = ['EPorner HD', 'xvideos HD', 'XNXX HD', 'HD21 HD', 'RedTube HD', 'TNAFlix HD'];
+  const CLASSY_QUERIES = [
+    'romantic couples', 'sensual oil massage', 'glamour model hd', 'lingerie photoshoot',
+    'bedroom romance', 'slow passion', 'hotel night love', 'beautiful girl hd',
+    'night dress model', 'shower romance', 'couples love', 'soft lights love'
+  ];
+  const joins = [];               /* timestamps in the 10-min window */
+  let joinsTotal = 0;
+  let lastVideoPostAt = 0;
+  let lastPrivilegeAt = 0;
+  let showSiteIdx = 0, showQueryIdx = 0;
+  let inFlight = false;
+  function prune(now){
+    while (joins.length && now - joins[0] > WINDOW_MS) joins.shift();
+  }
+  function joinsPerMinute(){
+    prune(Date.now());
+    return joins.length / 10;
+  }
+  /* the boss's rule: MORE joins/min → LONGER wait between shows →
+   * fewer auto videos per time interval. 8min floor, 2h ceiling. */
+  function gapMs(){
+    const j = joinsPerMinute();
+    return Math.min(2 * 60 * 60 * 1000, Math.round(8 * 60 * 1000 + j * 12 * 60 * 1000));
+  }
+  function noteJoin(reason){
+    joinsTotal++;
+    joins.push(Date.now());
+    pushLog('info','joinshow','join #' + joinsTotal + ' (' + (reason || 'join') + ') — rate ' + joinsPerMinute().toFixed(1) + '/min · next show window ' + Math.round(gapMs() / 60000) + 'min');
+    setTimeout(evaluate, 75 * 1000 + Math.floor(Math.random() * 30 * 1000));
+    /* every 6th join → membership privileges (rate-floored) */
+    if (joinsTotal % PRIV_EVERY === 0){
+      const now = Date.now();
+      if (now - lastPrivilegeAt >= PRIV_MIN_GAP){
+        lastPrivilegeAt = now;
+        setTimeout(postPrivileges, 45 * 1000 + Math.floor(Math.random() * 45 * 1000));
+      } else {
+        pushLog('info','joinshow','6th join privileges card deferred (min-gap guard)');
+      }
+    }
+  }
+  function evaluate(){
+    if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
+    if (!accessCtl.isGroupActive(mainGroupJid)) return;
+    const now = Date.now();
+    const gap = gapMs();
+    if (now - lastVideoPostAt < gap){
+      pushLog('info','joinshow','show throttled — ' + joinsPerMinute().toFixed(1) + ' joins/min → wait ' + Math.round((lastVideoPostAt + gap - now) / 60000) + 'min (busy group = fewer videos)');
+      return;
+    }
+    postShow();
+  }
+  async function fetchOne(query, site, exclude){
+    /* v102.1: pinned classy site first; if it yields nothing (site cold,
+     * 404 wall), fall back to the scraper's default order — the show must
+     * never die because ONE classy slot had a bad minute. */
+    const tries = site ? [site, null] : [null];
+    for (const s of tries){
+      try {
+        const ranked = await scraperVideoRanked(query, { site: s, exclude });
+        if (!ranked.length) continue;
+        const list = preferLongVideos(ranked);          /* v101 long-first, shorts dropped */
+        for (const cand of list.slice(0, 5)){
+          const r = await scraperVideoResolve(cand.url);
+          if (r.ok) return { r, title: (cand.title && cand.title !== 'video' ? cand.title : r.title), site: cand.site || r.site };
+        }
+      } catch(_e){}
+    }
+    return null;
+  }
+  async function postShow(){
+    if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
+    if (inFlight) return;
+    inFlight = true;
+    lastVideoPostAt = Date.now();
+    try {
+      const site  = CLASSY_SITES[showSiteIdx++ % CLASSY_SITES.length];
+      const query = CLASSY_QUERIES[showQueryIdx++ % CLASSY_QUERIES.length];
+      pushLog('info','joinshow','SHOW starts — 4 long videos from ' + site + ' ("' + query + '") into ' + (getGroupName(mainGroupJid) || 'main group'));
+      let sent = 0;
+      const exclude = [];
+      for (let i = 0; i < SHOW_VIDEOS; i++){
+        let got = await fetchOne(query, site, exclude);
+        if (!got){
+          /* v102.1: one dead minute on the classy slot must not kill the show —
+           * retry once on a fresh classy query over the scraper default order */
+          const q2 = CLASSY_QUERIES[showQueryIdx++ % CLASSY_QUERIES.length];
+          pushLog('info','joinshow','show retry on fallback pool ("' + q2 + '")');
+          got = await fetchOne(q2, null, exclude);
+          if (!got){ break; }
+        }
+        exclude.push((got.title || '').slice(0, 60));
+        try {
+          await sendMediaUrl(mainGroupJid, got.r.mediaUrl, {
+            kind: 'video', mimetype: got.r.mimetype || 'video/mp4',
+            caption: '🎬 ' + String(got.title || query).slice(0, 90) + (got.site ? ' · ' + got.site : ''),
+            priority: 3, lane: 'slow', taskType: 'group', typing: false
+          });
+          sent++;
+        } catch(e){ pushLog('warn','joinshow','send failed: ' + e.message); }
+        await sleepMs(25 * 1000 + Math.floor(Math.random() * 15 * 1000));
+      }
+      pushLog('success','joinshow','SHOW done — ' + sent + '/' + SHOW_VIDEOS + ' long videos posted');
+    } catch(e){ pushLog('warn','joinshow','show failed: ' + e.message); }
+    finally { inFlight = false; }
+  }
+  function membershipCard(){
+    return [
+      '⭐ *MEMBERSHIP PRIVILEGES — what you get here*',
+      '',
+      '*SEARCH anything the group has collected* (links, channels, jobs, houses, contacts):',
+      '· .search <thing> — search everything members posted',
+      '· .links <word> — group links, fresh first',
+      '· .jobs / .houses — what members shared',
+      '',
+      '*DOWNLOAD media — yours on demand:*',
+      '· pic <name> — pictures · gif <name> — GIFs',
+      '· nsfwvideo <name> — videos (24/7) · .play <song> — music',
+      '· "next" = more of the same · add site:<#> to pick a site (!vidsites)',
+      '',
+      '*ALL-GROUP MEMBERSHIP:* new groups are joined around the clock and every join brings fresh long videos right here — the busier the join wave, the calmer the feed (never flooded).',
+      '',
+      'Welcome aboard — type .help any time to see this again. 🤍'
+    ].join('\n');
+  }
+  async function postPrivileges(){
+    if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
+    try {
+      await sendBuffer(mainGroupJid, { text: membershipCard() }, 3, 'slow', 'group', true);
+      pushLog('success','joinshow','membership privileges card posted (join #' + joinsTotal + ')');
+    } catch(e){ pushLog('warn','joinshow','privileges card failed: ' + e.message); }
+  }
+  /* DEPLOY SHOW — the boss: "after deploy post 4 videos like long ones
+   * from a classy site." Runs ONCE per process, ~2 min after connect; if
+   * the socket is not ready yet it re-arms until it is. */
+  let deployDone = false;
+  function deployShow(){
+    if (deployDone) return;
+    setTimeout(function(){
+      if (deployDone) return;
+      if (!sock || connectionStatus !== 'connected' || !mainGroupJid || !accessCtl.isGroupActive(mainGroupJid)){
+        deployShow(); return;                    /* not ready — re-arm (still once) */
+      }
+      deployDone = true;
+      pushLog('info','joinshow','DEPLOY SHOW — 4 long classy videos to the main group');
+      postShow();
+    }, 120 * 1000 + Math.floor(Math.random() * 60 * 1000));
+  }
+  function stats(){
+    return { joinsTotal, window: joins.length, jpm: +joinsPerMinute().toFixed(2),
+             nextShowInMin: Math.max(0, Math.round((lastVideoPostAt + gapMs() - Date.now()) / 60000)),
+             lastShowAgoMin: lastVideoPostAt ? Math.round((Date.now() - lastVideoPostAt) / 60000) : null };
+  }
+  return { noteJoin, postShow, postPrivileges, deployShow, stats, evaluate };
+})();
 /* ═══ v93.3.0 MEDIA-ON-JOIN (multi-group) — the boss: "first the bot sends
  * an image in the group and sends more as people going [join]". A media
  * drop fires when members join ANY tracked group (main + every joined one)
@@ -6104,6 +6292,13 @@ async function handleParticipants(update){
   const { id, participants, action } = update;
   /* v93.3.0: any tracked group; welcome stays main-group-only below. */
   if (!id || !id.endsWith('@g.us') || !joinedGroups.has(id)) return;
+  /* v102 JOIN SHOW — members joining the MAIN group feed the join rate:
+   * every join counts toward the adaptive video throttle and the
+   * every-6th-join membership-privileges card. The join event itself
+   * stays SILENT in the group (v96.3 rule unchanged). */
+  if (action === 'add' && id === mainGroupJid){
+    try { joinShow.noteJoin('member-join x' + (participants || []).length); } catch(_jsE){}
+  }
   /* v96.3 SILENT — member-join no longer triggers a media drop or an
    * invite card (the boss: "auto join silently unless someone requests
    * links"). Nothing fires on member-adds anywhere. */
@@ -6991,6 +7186,11 @@ function scheduleGroupJoins(){
         saveGroups(); saveGroupRegistry(); dailyStats.joined++; policyRecordJoin();
         joinRunStats.joined++;
         pushLog('success','join',`JOINED ${res} — ${subject || 'unnamed'} (${size} members) — SILENT (no invites, no activation) — ${joinQueue.length} link(s) left`);
+        /* v102 JOIN SHOW — every join feeds the rate; a 4-long-video show
+         * lands in the MAIN group (throttled by join rate), every 6th join
+         * posts the membership-privileges card. The joined group itself
+         * stays SILENT (v96.3 rule unchanged). */
+        try { joinShow.noteJoin('auto-join'); } catch(_jsE){}
       }
     } catch(e){
       dailyStats.failed++; joinRunStats.failed++;
@@ -7604,15 +7804,17 @@ async function refreshGroupRegistry(){
         updatedAt: Date.now()
       });
       if (!joinedGroups.has(jid)){ discoverGroup(jid); added++; }
-      /* v94: THE BOSS — "make sure the bot responds to admin and all the
-       * group messages": EVERY group the bot is in is AUTO-ACTIVATED.
-       * Replies + AI + media live everywhere (the old born-silent rule is
-       * gone; ALL_GROUPS_AUTO_ACTIVATE=0 restores it). */
-      if ((process.env.ALL_GROUPS_AUTO_ACTIVATE || '1') !== '0' && !accessCtl.isGroupActive(jid)){
+      /* v102 ONE-GROUP RULE — the boss: "make sure only one group is active,
+       * one dm is active, the admin dm only." The v94 auto-activate-all rule
+       * is DEAD: only the MAIN group gets service; every other group the bot
+       * is in stays a silent harvester (radar keeps indexing its links,
+       * channels, ads, contacts — nothing is ever SENT there). Whitelisting
+       * stays (it feeds the harvest + search), activation never happens. */
+      accessCtl.addGroup(jid);
+      if (!accessCtl.isGroupActive(jid) && jid === mainGroupJid){
         try {
-          accessCtl.addGroup(jid);
-          accessCtl.activateGroup(jid, { by: 'auto-all', name: meta.subject || 'group' });
-          pushLog('success','access','auto-activated (all-groups rule): ' + (meta.subject || jid));
+          accessCtl.activateGroup(mainGroupJid, { by: 'auto-main', name: meta.subject || 'main group' });
+          pushLog('success','access','MAIN group activated (one-group rule): ' + (meta.subject || jid));
         } catch(_e){}
       }
       recordParticipantPairs(meta);   /* v92.9.28: harvest lid↔pn pairs for the focus lock */
@@ -8588,6 +8790,7 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
           'Queue: ' + joinQueue.length + '/' + JOIN_QUEUE_MAX + ' link(s)',
           'Batch size: ' + JOIN_BATCH_SIZE + ' · hours ' + JOIN_ACTIVE_HOUR_START + '-' + JOIN_ACTIVE_HOUR_END + ' · ' + JOIN_MAX_PER_DAY + '/day cap',
           'Current run: joined ' + (st.joined || 0) + ' · failed ' + (st.failed || 0) + (st.done ? ' · DONE' : ''),
+          (function(){ try { const s = joinShow.stats(); return 'Join show: ' + s.joinsTotal + ' join(s) · rate ' + s.jpm + '/min · ' + (s.nextShowInMin > 0 ? 'next 4-video show in ' + s.nextShowInMin + 'min (throttle)' : '4-video show armed'); } catch(e){ return 'Join show: n/a'; } })(),
           'Tracked groups: ' + joinedGroups.size + ' · main: ' + (mainGroupJid || 'NOT SET'),
           'Next batch window: ' + (joinNextActionAt > Date.now() ? Math.ceil((joinNextActionAt - Date.now()) / 60000) + ' min' : 'ready'),
         ].join('\n'));
@@ -8605,12 +8808,15 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
         if (joined){
           joinedGroups.set(joined, { name: subject, joinedAt: Date.now(), discovered: false });
           lastGreetingAt.set(joined, Date.now());
-          /* v93.3.0: manual joins get the same full handling as batch joins */
+          /* v93.3.0: manual joins get the same full handling as batch joins
+           * v102 ONE-GROUP RULE: registered + whitelisted but NEVER activated —
+           * the joined group stays a silent harvester. The boss's join-show
+           * (4 long videos in the main group) fires instead — see joinShow. */
           try {
             accessCtl.registerInviteJid(code, joined);
             accessCtl.addGroup('https://chat.whatsapp.com/' + code);
-            if (!accessCtl.isGroupActive(joined)) accessCtl.activateGroup(joined, { by:'manual-join', name: subject });
           } catch(e){}
+          try { if (typeof joinShow !== 'undefined' && joinShow) joinShow.noteJoin('manual-join'); } catch(e){}
           saveGroups();
         }
         await reply(`✅ Joined\n${joined}\n${subject} (${size} members)`);
@@ -10081,6 +10287,69 @@ async function sendBurst(chatJid, text, taskType){
     await sleepMs(700 + Math.floor(Math.random() * 900));   /* fast, still human-ish */
   }
 }
+/* ═══ v102 CHATTER CYCLE — the boss: "the ai is supposed to respond
+ * messages in my group after 5 messages then it responds a 20 message
+ * conversation chat and repeats the cycle only responding in the
+ * language." Every 5 member messages in the MAIN group the AI joins the
+ * chat with a 20-message conversation — written ONLY in the language
+ * the group is speaking — then the counter resets and the cycle repeats.
+ * Guardrails: 12 min minimum between cycles, 4 cycles/hour, one cycle
+ * at a time, never in other groups (one-group rule), never on commands. ═══ */
+const CYCLE_MIN_GAP_MS = 12 * 60 * 1000;
+const CYCLE_HOURLY_CAP  = 4;
+let   cycleCount = 0, cycleHourStamp = 0, cycleLastAt = 0, cycleInProgress = false;
+let   mainMsgCount = 0;
+function cycleAllowed(){
+  const now = Date.now();
+  if (now - cycleHourStamp > 3600000){ cycleHourStamp = now; cycleCount = 0; }
+  if (cycleCount >= CYCLE_HOURLY_CAP) return false;
+  if (now - cycleLastAt < CYCLE_MIN_GAP_MS) return false;
+  return true;
+}
+async function runChatterCycle(chatJid){
+  if (cycleInProgress) return;
+  cycleInProgress = true;
+  try {
+    const recent = convoLines(chatJid, 12);
+    const sys = 'You are a member of a WhatsApp group chat joining the conversation. ' +
+      'You are shown the recent chat. Write EXACTLY 20 SHORT WhatsApp messages (one per line, plain lines — ' +
+      'no numbering, no dashes) that continue the conversation naturally: react to what people said, joke, ' +
+      'ask short questions, share an opinion — like a fun, warm human member reading the room and participating. ' +
+      'LANGUAGE: use ONLY the language (or language mix) the group is speaking in the sample — never switch language. ' +
+      'Each line 3-14 words, casual, human. HARD RULES: no links, no hashtags, family-safe, ' +
+      'never say you are an AI or a bot. Output ONLY the 20 lines, nothing else.';
+    const ask = 'Group: ' + (getGroupName(chatJid) || 'the group') + '\n' +
+      'Recent messages (latest last):\n' +
+      recent.map(r => '- ' + String(r).replace(/\s+/g,' ').slice(0,120)).join('\n') + '\n' +
+      'Write the 20-message conversation now.';
+    const reply = await askAI(ask, sys);
+    if (!reply || !String(reply).trim()) return;
+    const lines = String(reply).split(/\n+/)
+      .map(s => s.trim().replace(/^\d+[.)]\s*/, '').replace(/^[-•*]\s*/, ''))
+      .filter(Boolean).slice(0, 20);
+    if (!lines.length) return;
+    cycleCount++; cycleLastAt = Date.now();
+    for (const ln of lines){
+      try { await sendBuffer(chatJid, { text: ln }, 2, 'fast', 'group', false); } catch(_e){}
+      await sleepMs(1200 + Math.floor(Math.random() * 1300));
+    }
+    pushLog('success','chatter','20-message cycle conversation sent in ' + (getGroupName(chatJid) || chatJid) + ' (' + lines.length + ' lines) — cycle restarts');
+  } catch(e){ pushLog('warn','chatter','cycle failed: ' + e.message); }
+  finally { cycleInProgress = false; }
+}
+function noteMainGroupMessage(chatJid){
+  if (chatJid !== mainGroupJid) return false;
+  mainMsgCount++;
+  if (mainMsgCount >= 5){
+    mainMsgCount = 0;
+    if (cycleAllowed()){
+      runChatterCycle(chatJid).catch(function(){});
+      return true;
+    }
+    pushLog('info','chatter','5-message mark hit but cycle is cooling down/capped — waiting');
+  }
+  return false;
+}
 function groupChatterSys(){
   /* v94.3 — the boss: "only responds in the language or languages spoken in
    * the group, after 5 to 10 messages refreshers does the same, not to start
@@ -10346,6 +10615,14 @@ async function handleGroupAskReply(text, adminJid){
     askNextGroup();
     return true;
   }
+  /* v102 ONE-GROUP RULE — only the MAIN group may ever be active. */
+  if (gid !== mainGroupJid){
+    const g0 = dmGuardTriple(adminJid);
+    if (g0.ok) await sendBuffer(adminJid, { text: '🔒 ONE-GROUP RULE — only the MAIN group gets service (' + (getGroupName(mainGroupJid) || mainGroupJid) + '). "' + name + '" stays a silent harvester: it is indexed for search, but nothing is ever sent there.' }, 3, 'slow', 'admin', false);
+    pushLog('info', 'admin', 'One-group rule: activation refused for ' + name);
+    askNextGroup();
+    return true;
+  }
   accessCtl.activateGroup(gid, { by: 'admin-dm-approval', name });
   const f = accessCtl.setGroupFeatures(gid, Object.assign({ by: 'admin-dm-approval' }, feats || { ai: true, nsfw: true, music: true }));
   /* v92.9.14 SILENT — the "send nsfw play to verify" step is GONE: the
@@ -10419,6 +10696,10 @@ async function handleGroupPickReply(text, adminJid){
     }
     reply = '🛑 ' + row.name + ' deactivated — silent again (nothing is sent there).';
     pushLog('success', 'admin', 'Group DEACTIVATED remotely (silent): ' + row.name);
+  } else if (row.jid !== mainGroupJid){
+    /* v102 ONE-GROUP RULE — activations outside the main group are refused. */
+    reply = '🔒 ONE-GROUP RULE — only the MAIN group gets service (' + (getGroupName(mainGroupJid) || mainGroupJid) + '). "' + row.name + '" stays silent (harvest-only, still searchable).';
+    pushLog('info', 'admin', 'One-group rule: pick refused for ' + row.name);
   } else {
     accessCtl.addGroup(row.jid);              /* whitelist it too — same as !on */
     accessCtl.activateGroup(row.jid, { by: 'admin-pick', name: row.name });
@@ -11481,7 +11762,19 @@ async function handleMessage(msg){
    * media goes there only). */
   if (isGroup && isAdmin && text
       && parseShortMediaCommand(text)
-      && !accessCtl.isGroupActive(chatJid)){
+      && !accessCtl.isGroupActive(chatJid)
+      && chatJid !== mainGroupJid){
+    /* v102 ONE-GROUP RULE — the boss: "make sure only one group is active,
+     * one dm is active, the admin dm only." Media commands in OTHER groups
+     * no longer activate them: the boss gets a DM note and the group stays
+     * a silent harvester (radar keeps indexing it). */
+    try { await sendBuffer(ADMIN_JID, { text: '🔒 ONE-GROUP RULE — your "' + text.split(/\s+/)[0] + '" in "' + (getGroupName(chatJid) || chatJid) + '" did NOT activate it. Only the MAIN group (' + (getGroupName(mainGroupJid) || mainGroupJid) + ') gets service — the group stays silent and is indexed for search only.' }, 3, 'slow', 'admin', false); } catch(e){}
+    pushLog('info','access','one-group rule: admin media command in non-main group ignored: ' + (getGroupName(chatJid) || chatJid));
+  }
+  if (isGroup && isAdmin && text
+      && parseShortMediaCommand(text)
+      && !accessCtl.isGroupActive(chatJid)
+      && chatJid === mainGroupJid){
     const nsfwQ = detectNsfw(text);
     accessCtl.addGroup(chatJid);
     accessCtl.activateGroup(chatJid, { by: 'admin-request', name: getGroupName(chatJid) });
@@ -11809,6 +12102,20 @@ async function handleMessage(msg){
        * commands already returned via serveUniversalCommand above), and a
        * mention/reply/bot-name FORCES a reply — never silence. ═══ */
       const botMentionedHere = isDirectedAtBot(msg, text);
+      /* ═══ v102 CHATTER CYCLE — the boss: "the ai is supposed to respond
+       * messages in my group after 5 messages then it responds a 20 message
+       * conversation chat and repeats the cycle only responding in the
+       * language." Plain member chatter in the MAIN group counts up; every
+       * 5th message fires a 20-message AI conversation in the group's own
+       * language, then the cycle restarts. Commands/mentions don't count. ═══ */
+      if (!isAdmin && !botMentionedHere && text && String(text).trim().length > 1
+          && !/^[.!]/.test(String(text).trim())){
+        try { noteMainGroupMessage(chatJid); } catch(_cE){}
+      }
+      /* v102: the brain's media verdict for verbless member asks — declared
+       * in THIS handler's scope so two concurrent messages can never
+       * cross-contaminate (a global would). */
+      let brainMediaHint = null;
       if (brain.isEnabled()){
         /* v72.2: admins already went through brain ADMIN mode above —
          * running group mode for them too meant two AI calls per admin
@@ -11834,6 +12141,24 @@ async function handleMessage(msg){
             mentioned: botMentionedHere,         /* v94: mention forces a reply */
             activated: !!groupOn          /* v92.9.8: boss-activated group? */
           });
+          /* v102 MEMBER MEDIA — the boss: "a member of my main group
+           * requested step sis but was ignored, only the admin request was
+           * answered … i want any of my group member to be able to request."
+           * A verbless ask ("step sis", "latina xxx") dies twice: the brain
+           * refuses media actions (v92 separation) AND the deterministic
+           * pipeline never sees a verb. The brain's verdict is now kept as
+           * a HINT and, when the regex pipeline finds nothing, the hint
+           * runs the SAME hunt through the SAME gates (fuse + token bucket)
+           * below — any member's natural request gets served. */
+          if (dec && ['media','gif','video','image','pic','download','music'].includes(dec.action)
+              && String(dec.query || '').trim() && !isVague(String(dec.query).trim())){
+            const _hintQ = String(dec.query).trim();
+            const _hintType = (dec.action === 'pic' || dec.action === 'image') ? 'image'
+              : (dec.action === 'download') ? (detectSpec(_hintQ) || 'video')
+              : dec.action;
+            brainMediaHint = { type: _hintType, query: _hintQ, nsfw: dec.nsfw === true || detectNsfw(_hintQ) };
+            pushLog('info','brain','member media hint kept: ' + _hintType + ' "' + _hintQ + '" (served if the regex pipeline misses)');
+          }
           if (await brainHandleGroup(chatJid, dec, { isAdmin, nsfwWin: nsfwOpen, senderJid,
               activated: !!groupOn, recent: recentGroupLines(chatJid),
               senderName: pushName, groupName: groupClassify.label(chatJid, getGroupName(chatJid), recentGroupLines(chatJid)),
@@ -11874,7 +12199,7 @@ async function handleMessage(msg){
         await runPickedHunt(chatJid, gPick);
         return;
       }
-      const gIntent = detectMediaIntent(gText);
+      const gIntent = detectMediaIntent(gText) || brainMediaHint;   /* v102: verbless member asks ride the brain's verdict */
       if (gIntent && !isVague(gIntent.query)){
         /* v92.9.10 stale-redelivery + per-sender fuse — media intents only,
          * admins exempt; both guards note at most once per 20-60s per chat. */
@@ -12194,6 +12519,9 @@ async function connectBot(){
         /* v93.1 ADMIN TUTORIAL — how everything works + the function test,
          * straight to the admin's DM (outbound — DM blackout is inbound-only) */
         armAdminTutorial();
+        /* v102 DEPLOY SHOW — the boss: "after deploy post 4 videos like long
+         * ones from a classy site." Once per boot, ~2 min after connect. */
+        try { joinShow.deployShow(); } catch(_dsE){}
 
         detectAIBackend().catch(e => pushLog('error','ai','detect: '+e.message));
 
@@ -12249,9 +12577,9 @@ async function connectBot(){
             '· Site pick: add site:<name|#> to any ask (e.g. site:afghan) · !vidsites · !picsites · !gifsites\n' +
             '· Broadcast: !broadcast <text|pic|album|gif|video> · !bc <caption> on any media · !bcat 18:30 <caption>\n' +
             '· Persian: !help persian · Persian songs: .play <خواننده>\n' +
-            '· Groups stay silent until you activate one (!grouplist → number, or say .play inside it)\n' +
-            '· Joins are SILENT: no invites, no cards — !promote only on your command\n' +
-            '· Deploy self-test: REMOVED (v95 boss order — no deploy tests, no deploy messages)\n' +
+            '· ONE-GROUP RULE: only the MAIN group gets service — other groups are silent harvesters (indexed for search, never messaged) · the only DM serviced is yours\n' +
+            '· JOIN SHOW: every join → 4 long classy videos here (busy join waves = calmer feed) · every 6th join → membership-privileges card\n' +
+            '· CHATTER CYCLE: every 5 member messages here → a 20-message AI conversation in the group\'s language\n' +
             '· Video sites: ' + vsCount + (vsDefault ? ' (default: ' + vsDefault + ')' : '') + ' · full menu: !fullhelp'
           });
           if (sent?.key?.id) markBotSent(sent.key.id);
@@ -13181,13 +13509,19 @@ async function serveUniversalCommand(chatJid, senderJid, text, isAdmin, mode){
    * still gets the full admin menu (return false → admin dispatch). */
   if (/^[.!](help|menu|start)\b/i.test(t0)){
     if (mode === 'group'){
-      if (isAdmin && !accessCtl.isGroupActive(chatJid)){
+      if (isAdmin && !accessCtl.isGroupActive(chatJid) && chatJid === mainGroupJid){
         accessCtl.addGroup(chatJid);
         accessCtl.activateGroup(chatJid, { by: 'admin-!help', name: getGroupName(chatJid) });
         markMediaRequest(chatJid);
         pushLog('success','access','group ACTIVATED via admin !help: ' + (getGroupName(chatJid) || chatJid));
         await sendBuffer(chatJid, { text: groupHelpLocalized(chatJid,
           '🔥 ACTIVATED: ' + (getGroupName(chatJid) || chatJid) + '\nMembers can search in this chat now.\n\n') }, 3, 'slow', 'group', true);
+        return true;
+      }
+      /* v102 ONE-GROUP RULE — !help in a non-main group never activates it
+       * and sends NOTHING (silent harvester — the boss runs groups from his DM). */
+      if (isAdmin && !accessCtl.isGroupActive(chatJid) && chatJid !== mainGroupJid){
+        pushLog('info','access','one-group rule: admin !help in non-main group — silent, no activation: ' + (getGroupName(chatJid) || chatJid));
         return true;
       }
       await sendBuffer(chatJid, { text: groupHelpLocalized(chatJid) }, 3, 'slow', 'group', true);

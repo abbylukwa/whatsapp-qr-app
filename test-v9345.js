@@ -41,7 +41,7 @@ check('ffmpeg actually on the box', fs.existsSync('/usr/bin/ffmpeg'));
 console.log('\n── 3. LID-GROUP GUARD — the deaf-group blind spot ──');
 const gateZone = srv.slice(srv.indexOf('v93.0 DM BLACKOUT'), srv.indexOf('v92.9.34 TEXT-BACKLOG'));
 check('guard exists: @lid + participant = group-shaped, never blackout', /const _lidGroupShaped = !chatJid\.endsWith\('@g\.us'\) && !!msg\.key\.participant/.test(srv));
-check('blackout condition excludes group-shaped messages', /if \(DM_BLACKOUT && !chatJid\.endsWith\('@g\.us'\) && !_lidGroupShaped\)/.test(srv));
+check('blackout condition excludes group-shaped messages (and boss DM, v93.5.0+)', /if \(DM_BLACKOUT && !chatJid\.endsWith\('@g\.us'\) && !_lidGroupShaped && !_bossDm\)/.test(srv));
 check('guard leaves a trace verdict (visible in /debug/inbound)', gateZone.includes("'lid-group-shaped'"));
 check('guard speaks on the panel (LID-GUARD system line)', gateZone.includes("senderName:'LID-GUARD'"));
 check('DM panel labels precise: album/contact/location no longer generic [media]', /_m\?\.albumMessage \? 'album'/.test(srv) && /_m\?\.contactMessage \|\| _m\?\.contactsArrayMessage \? 'contact'/.test(srv));

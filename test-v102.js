@@ -31,7 +31,7 @@ check('boss DM is the only DM that passes', /const _bossDm = !chatJid\.endsWith\
 console.log('\n── 3. CHATTER CYCLE — 5 messages → 20-message conversation ──');
 check('cycle module exists', /v102 CHATTER CYCLE — the boss: "the ai is supposed to respond/.test(srv));
 check('20-line conversation prompt', /EXACTLY 20 SHORT WhatsApp messages/.test(srv));
-check('language-locked', /use ONLY the language \(or language mix\) the group is speaking/.test(srv));
+check('language-locked (+v104.3 Shona ban in the cycle prompt)', /use ONLY the language the group is speaking in the sample/.test(srv) && /EXCEPT SHONA/.test(srv));
 check('fires on every 5th member message', /noteMainGroupMessage\(chatJid\)/.test(srv) && /mainMsgCount >= 5/.test(srv));
 check('cooldown + hourly cap guards', /CYCLE_MIN_GAP_MS = 12 \* 60 \* 1000/.test(srv) && /CYCLE_HOURLY_CAP\s+= 4/.test(srv));
 check('cycle never leaves the main group', /if \(chatJid !== mainGroupJid\) return false;/.test(srv));

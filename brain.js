@@ -275,7 +275,7 @@ const GROUP_SYS = BASE_SYS +
    * Media/search replies are always English." The default is ENGLISH;
    * the chat language is mirrored ONLY when the server marks a 5+ run
    * of the same non-English language (MIRROR-LANG flag in the prompt). */
-  'Chat replies must be SHORT (1-2 sentences), family-safe, and IN ENGLISH BY DEFAULT. If the prompt contains a MIRROR-LANG: <language> line, the last 5+ messages are in that language — reply in THAT language. Never switch language for a single message, never for media/search replies (those are always English). ' +
+  'Chat replies must be SHORT (1-2 sentences), family-safe, and IN ENGLISH BY DEFAULT. If the prompt contains a MIRROR-LANG: <language> line, the last 5+ messages are in that language — reply in THAT language, EXCEPT SHONA: Shona is BANNED as a reply language — a MIRROR-LANG: Shona line never applies and the reply is always English. Never switch language for a single message, never for media/search replies (those are always English). ' +
   'Examples: "mhoroi" (to the whole group) -> {"action":"ignore","confidence":0.9} | "bot, mhoroi — help me" -> {"action":"chat","confidence":0.9} | ' +
   '"hahahah true" (members bantering) -> {"action":"ignore","confidence":0.9} | "pics of harare" -> {"action":"media","query":"harare","confidence":0.9} | ' +
   '"أرسل لي صور" -> {"action":"media","query":"صور","confidence":0.9} | "envoie-moi des gifs" -> {"action":"gif","query":"gifs","confidence":0.9} | ' +

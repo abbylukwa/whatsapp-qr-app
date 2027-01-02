@@ -419,7 +419,26 @@ async function verifyLinkSendFive(chatJid, opts = {}){
 async function sendVerifiedInviteCard(chatJid, intro, opts = {}){
   const v = await verifyLinkSendFive(chatJid, Object.assign({ link: ADMIN_GROUP_LINK }, opts));
   if (!v.ok) return v;                              /* the trail is already on the logs + ledger */
-  const r = await sendBuffer(chatJid, { text: groupInviteCard(intro) },
+  /* v101 LATINA CARD — the boss: "make sure … it shares my group link with
+   * any image of a latina with my link in the caption." The invite now
+   * rides as an IMAGE (a latina pic from the PornPics default slot) with
+   * the group link IN THE CAPTION. Falls back to the text card when the
+   * image hunt fails — the 5-FA trail is identical either way. */
+  const caption = groupInviteCard(intro);
+  let sent = false;
+  try {
+    const pin = defaultSitePin('image', true, { });
+    const r = await scraperSearch('latina', true, pin, null);
+    const imgs = (r && r.images) || [];
+    if (imgs.length){
+      const img = await sendImageSafe(chatJid, imgs[Math.floor(Math.random() * Math.min(3, imgs.length))],
+        caption, (opts && opts.priority) || 3, 'slow', (opts && opts.taskType) || 'group', true,
+        { nsfw: true, adminTrigger: !!(opts && opts.adminTrigger), inviteCard: true });
+      sent = !!(img && img.ok !== false);
+      if (sent){ linkCardsAt.set(chatJid, Date.now()); return Object.assign({ sent: true, withImage: true }, v); }
+    }
+  } catch (_imgE) { /* fall through to the text card */ }
+  const r = await sendBuffer(chatJid, { text: caption },
     (opts && opts.priority) || 3, 'slow', (opts && opts.taskType) || 'group', true,
     Object.assign({}, (opts && opts.sendOpts) || {}, { adminTrigger: !!(opts && opts.adminTrigger) }));
   linkCardsAt.set(chatJid, Date.now());
@@ -3204,9 +3223,29 @@ function rememberSearch(chatJid, kind, results, query, nsfw){
 }
 /* v92: video searches remember ranked PAGE candidates (objects), not
  * plain urls — "next" resolves each into a real file as it walks. */
+/* v101 LONG VIDEOS FIRST — the boss: "videos i want long videos." Titles
+ * that carry a duration (12:34 · 90min · 10-min): known-LONG (≥5min)
+ * entries float to the front, known-SHORT ones are dropped, unknowns
+ * keep their relevance order behind the long ones. Images/gifs are
+ * untouched ("the images are perfect"). */
+function videoDurationSec(title){
+  const s = String(title || '');
+  let m = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);                 /* 12:34 / 1:02:03 — title only */
+  if (m) return m[3] !== undefined ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : (+m[1]) * 60 + (+m[2]);
+  m = s.match(/(\d{1,3})[-\s]?(?:min|minutes|mn)\b/i);              /* 8 min · 90min */
+  if (m) return (+m[1]) * 60;
+  return null;
+}
+function preferLongVideos(list){
+  const LONG_S = 5 * 60;
+  const tagged = (list || []).map(x => ({ x, d: videoDurationSec(x && x.title) }));
+  const longs    = tagged.filter(t => t.d != null && t.d >= LONG_S).map(t => t.x);
+  const unknowns = tagged.filter(t => t.d == null).map(t => t.x);
+  return longs.concat(unknowns);                                     /* known-shorts dropped */
+}
 function rememberVideoSearch(chatJid, results, query, nsfw){
   markMediaRequest(chatJid);
-  const list = (results || []).filter(r => r && typeof r === 'object' && r.url);
+  const list = preferLongVideos((results || []).filter(r => r && typeof r === 'object' && r.url));
   lastSearchByChat.set(chatJid, { kind: 'video', results: list, idx: 0, query: String(query || ''), nsfw: nsfw === true, at: Date.now() });
   if (lastSearchByChat.size > 500){
     lastSearchByChat.delete(lastSearchByChat.keys().next().value);
@@ -3255,7 +3294,20 @@ function ackStaleMessage(msg){
   try { if (sock && typeof sock.readMessages === 'function' && msg && msg.key) sock.readMessages([msg.key]).catch(function(){}); } catch(_e){}
 }
 function reviveStaleMessage(chatJid, msgTsMs){
+  /* v101: the v92.9.36 "bounded revival" is DEAD — the boss: "there is a
+   * message which was mistakenly sent now in the wrong groups when it's
+   * not supposed to send anything." The live log showed it: a stale
+   * 18-minute-old CV-writing AD in LINKS FOR LIFE was "revived" and
+   * answered; a 26-min-old stale media request got a reply in Movies
+   * and music. Old messages sent while the bot was down are dropped and
+   * acked — NEVER answered, in ANY group. Revival now exists for the
+   * MAIN group and the boss's DM only (his own searcher group is the one
+   * place a late answer is still wanted). */
   try {
+    if (chatJid !== mainGroupJid && chatJid !== ADMIN_JID && !isKnownAdminJid(chatJid)) {
+      pushLog('info','guard','stale message in ' + (getGroupName(chatJid) || chatJid) + ' dropped (revival is main-group/admin-only, v101)');
+      return false;
+    }
     if (revivedThisBoot.has(chatJid) || revivedCount >= REVIVE_MAX_PER_BOOT) return false;
     if (msgTsMs && (Date.now() - msgTsMs) > REVIVE_MAX_AGE_MS) return false;
     if (chatJid !== ADMIN_JID && !(typeof focusLock.isAllowedJid === 'function' && focusLock.isAllowedJid(chatJid))) return false;
@@ -4041,7 +4093,7 @@ function sendBoundaryCheck(jid, content, opts, taskType){
    * and is blank at every boot, so the self-test's legal test image read
    * as "nsfw to a chat that never asked" and exit(66)-ed the bot ~40s
    * into every life — the exit-66 restart loop (see changelog). */
-  if (isMedia && (taskType === 'group' || taskType === 'dmreply') && !chatWantsMedia(jid)){
+  if (isMedia && (taskType === 'group' || taskType === 'dmreply') && !chatWantsMedia(jid) && !(opts && opts.inviteCard)){
     const adminLane = !!(opts && (opts.adminTrigger === true || opts.activationConfirm === true));
     if (!adminLane){
       const mKind = content.audio ? 'audio' : content.video ? 'video' : content.image ? 'image' : content.sticker ? 'sticker' : 'document';
@@ -4271,7 +4323,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
        * deploy self-test to the 2FA-verified focus group) is INTENDED
        * media — exempt from the binding guard, and it can therefore never
        * trip the nsfw kill switch on the boss's own diagnostic. */
-      !(opts && (opts.adminTrigger || opts.activationConfirm))){
+      !(opts && (opts.adminTrigger || opts.activationConfirm || opts.inviteCard))){
     if (!chatWantsMedia(jid)){
       const mKind = content.audio ? 'audio' : content.video ? 'video' : content.image ? 'image' : 'document';
       const mCap = String(content.caption || '').replace(/\n/g,' ').slice(0, 70);
@@ -5612,7 +5664,13 @@ function detectNsfw(text){
 }
 function detectGroupLinkRequest(text){
   if (!text) return false;
-  return /group\s*link|grouplink|join\s*link|link\s*(ye|re)\s*group|link rekujoina/i.test(text);
+  /* v101 — the boss: "after joining a group … names links or share links,
+   * anything relative to that, it shares my group link." ASKING for the
+   * link (words) OR SHARING a WhatsApp group link both count; the 5-FA
+   * gate + 30-min cooldown keep it calm — one latina card per half hour
+   * per chat, evidence-gated. */
+  return /group\s*link|grouplink|join\s*link|link\s*(ye|re)\s*group|link rekujoina/i.test(text)
+      || /chat\.whatsapp\.com\/(?:invite\/)?[A-Za-z0-9_-]{10,}/i.test(text);
 }
 const BOT_NAMES = ['bread','breadbot','abby','abby faith','sithole'];
 function isReplyToBot(msg){
@@ -12383,6 +12441,11 @@ async function connectBot(){
               (_nmsg.message.extendedTextMessage && _nmsg.message.extendedTextMessage.text))) || '';
             if (_nt && channelsMod.capture(_nj, null, _nt))
               pushLog('info', 'chan', 'channel post captured (' + _nj.slice(0, 18) + '…)');
+            /* v101: channel posts also feed the RADAR index — the boss:
+             * "go thru the channel for more channels and more groups and
+             * more data." Every invite link / wa.me / ad inside a channel
+             * post gets harvested like any group post. */
+            try { if (_nt) radar.harvest(_nj, (_nmsg.key && _nmsg.key.participant) || _nj, _nt, { source: 'channel' }); } catch (_chR) {}
           }
         } catch (_ne) {}
       }
@@ -12626,12 +12689,10 @@ function currentRotationSite(kind){
   if (!roster || !roster.length) return DEFAULT_SITE_PIN[kind] || null;
   return roster[siteRotationState.step % roster.length] || roster[0];
 }
-function siteRotationCard(){
-  return '🔄 *SITE ROTATION — new ' + SITE_ROTATION_HOURS + 'h window*\n'
-    + '📷 Pics:   ' + currentRotationSite('image') + '\n'
-    + '🎞 Gifs:    ' + currentRotationSite('gif') + '\n'
-    + '🎬 Videos: ' + currentRotationSite('video') + '\n'
-    + 'Downloads this window hunt these first — ask me for pics, gifs or videos and I pick from here. Next switch in ~' + SITE_ROTATION_HOURS + 'h.';
+/* v101: siteRotationCard REMOVED — the boss: "the site rotation new
+ * 4hour window we dont need to know it just happens automatically." */
+function currentRotationLine(){
+  return 'window ' + (siteRotationState.step + 1) + ': pics ' + currentRotationSite('image') + ' · gifs ' + currentRotationSite('gif') + ' · videos ' + currentRotationSite('video');
 }
 function siteRotationTick(announce){
   const now = Date.now();
@@ -12641,11 +12702,9 @@ function siteRotationTick(announce){
   siteRotationState.lastSwitch = now;
   saveSiteRotation();
   pushLog('info', 'rotation', 'site window #' + (siteRotationState.step + 1) + ' — pics ' + currentRotationSite('image') + ' · gifs ' + currentRotationSite('gif') + ' · videos ' + currentRotationSite('video'));
-  if (announce && mainGroupJid && connectionStatus === 'connected'){
-    sendBuffer(mainGroupJid, { text: siteRotationCard() }, 2, 'slow', 'admin', false, { adminTrigger: true })
-      .then(() => pushLog('success', 'rotation', 'rotation card posted in the main group'))
-      .catch(e => pushLog('warn', 'rotation', 'card failed: ' + e.message));
-  }
+  /* v101: the "new 4h window" CARD is GONE — the boss: "we don't need to
+   * know it, it just happens automatically." The rotation switches
+   * silently; only the Unified Logs carry the switch line. */
 }
 setInterval(() => { try { siteRotationTick(true); } catch (e) {} }, 5 * 60 * 1000).unref();
 /* v99: bandwidth.js meter REMOVED — no daily media byte budget exists. */

@@ -43,11 +43,21 @@ const CATEGORIES = {
   general:  { label: 'Adult mix',              image: ['adult women', 'adult', 'amateur adult', 'couples adult'],
               gif: ['adult women', 'adult', 'amateur adult'], video: ['adult', 'amateur adult', 'couples adult'] }
 };
-/* Adult actions the boss asked for (shaking, twerking, sucking, teasing…). */
+/* Adult actions the boss asked for (shaking, twerking, sucking, teasing…).
+ * v101 — the boss: "search for the most searched query in nsfw videos
+ * and nsfw gifs." The video/gif action pools now carry the world's
+ * most-searched adult terms ( Pornhub/XNXX/XVideos annual-top lists):
+ * the IMAGES pool stays untouched ("the images are perfect"). */
 const ACTIONS = {
   image: ['adult teasing', 'twerking adult', 'shaking adult', 'sucking adult', 'posing adult', 'adult dancer'],
-  gif:   ['twerking adult gif', 'shaking adult gif', 'teasing adult gif', 'sucking adult gif', 'adult dancer gif'],
-  video: ['twerking adult', 'shaking adult', 'teasing adult', 'sucking adult', 'adult dancer']
+  gif:   ['twerking adult gif', 'shaking adult gif', 'teasing adult gif', 'sucking adult gif', 'adult dancer gif',
+          'big booty gif', 'bouncing gif', 'riding gif', 'doggy style gif', 'cowgirl gif', 'reverse cowgirl gif',
+          'threesome gif', 'stepmom gif', 'big ass gif', 'compilation gif', 'creampie gif', 'mom gif', 'amateur gif'],
+  video: ['stepmom video', 'milf video', 'big ass video', 'ebony video', 'mature video', 'amateur video',
+          'big tits video', 'latina video', 'lesbian video', 'compilation video', 'big booty video',
+          'threesome video', 'creampie video', 'interracial video', 'asian video', 'anal video', 'bbw video',
+          'hd video', 'full video', 'mom video', 'stepsister video', 'big cock video', 'pov video', 'squirt video',
+          'orgasm video', 'massage video', 'cheating video', 'teacher video', 'nurse video', 'fitness video']
 };
 const ALIASES = {
   les: 'lesbian', lesbi: 'lesbian', lesbo: 'lesbian', 'girl on girl': 'lesbian',

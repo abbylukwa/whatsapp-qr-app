@@ -4374,7 +4374,16 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
    * (deploy self-test + admin-triggered sends): those never cold-gate
    * and never arm the cooldown. */
   if (priority >= 2 && !warmChat(jid) && !isAdminRecipientJid(jid) && !(opts && opts.adminTrigger === true)){
-    const gate = policyCanSend(jid);
+    /* v105.2 MAIN GROUP IS NEVER COLD — live logs 2027-01-02 14:00:20:
+     * the boot's first scheduled album to the boss's own main group armed
+     * the 24h recipient cooldown, and every later scheduled drop died
+     * with "album failed: Policy: recipient cooldown (24h)" (cycle 0:
+     * sent 0, failed 8). The anti-ban cooldown exists for COLD outreach
+     * to strangers; the main group is the boss's own chat, same as his
+     * DM — scheduled/infinity/joinshow drops to it are never gated and
+     * never arm the cooldown. */
+    const isMainGroup = (jid === mainGroupJid);
+    const gate = isMainGroup ? { ok: true, mainGroup: true } : policyCanSend(jid);
     if (!gate.ok){
       pushLog('warn','policy',`Send blocked to ${jid}: ${gate.reason}`);
       resetDailyStats(); dailyStats.policyBlocks++;
@@ -4466,7 +4475,7 @@ function sendBuffer(jid, content, priority=2, lane='auto', taskType='group', typ
             const sent = await S.sendMessage(jid, content);
             if (sent?.key?.id) markBotSent(sent.key.id);
             countSentMedia(jid, content);   /* v92.9.6: photos/videos actually delivered */
-            if (priority >= 2 && !warmChat(jid) && taskType !== 'deploydrop' && !isAdminRecipientJid(jid) && !(opts && opts.adminTrigger === true)) policyRecordSend(jid);   /* v92.9.33: admin-triggered diagnostics never arm the cooldown either */
+            if (priority >= 2 && !warmChat(jid) && taskType !== 'deploydrop' && !isAdminRecipientJid(jid) && jid !== mainGroupJid && !(opts && opts.adminTrigger === true)) policyRecordSend(jid);   /* v92.9.33: admin-triggered diagnostics never arm the cooldown; v105.2: neither does the MAIN GROUP */
             /* v66: remember when the bot last spoke in a group — greetings
              * scheduler uses this so it never greets a group it is already
              * actively chatting in ("no repeated greeting messages"). */

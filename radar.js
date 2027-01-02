@@ -345,6 +345,41 @@ function card(){
     'Try: !radar search houses · .search magetsi (members)'].join('\n');
 }
 
+/* ═══ v104 CHANNEL SEARCH — the boss: "search in channels". Matches the
+ * channel index (name + example text) and live-harvested channels. */
+function channelSearch(query, limit){
+  const q = String(query || '').toLowerCase().trim();
+  const out = [];
+  if (!q) return out;
+  const match = (t) => String(t || '').toLowerCase().includes(q);
+  for (const c of seeds.channels){
+    if (match(c.example_text) || match(c.link)) out.push({ link: c.link, text: (c.example_text || '').slice(0, 80), n: c.times_shared || 1 });
+    if (out.length >= (limit || 5)) break;
+  }
+  for (const e of live){
+    if ((e.kind === 'channel' || e.kind === 'wa.me') && (match(e.text) || match(e.link))) out.push({ link: e.link, text: (e.text || '').slice(0, 80), n: 1 });
+    if (out.length >= (limit || 5)) break;
+  }
+  return out;
+}
+/* ═══ v104 LINK BEHAVIOR — the boss: "the ai should know which groups or
+ * channels it's following; which ones send or share grouplinks — like
+ * 'this channel was shared 4 different grouplinks from different
+ * roles' — this is a good way to share my link." Per-chat link-sharing
+ * stats: chats that share many links = good places to share ours. */
+function linkStats(){
+  const per = {};
+  const add = (chat, kind) => {
+    const k = String(chat || '').slice(0, 40) || '?';
+    per[k] = per[k] || { chat: k, links: 0, channels: 0 };
+    if (kind === 'channel') per[k].channels++; else per[k].links++;
+  };
+  for (const l of seeds.links) for (const c of (l.shared_in_chats || []).slice(0, 5)) add(c, 'link');
+  for (const c of seeds.channels) for (const k of (c.chats || []).slice(0, 3)) add(k, 'channel');
+  for (const e of live) add(e.chat, e.kind === 'channel' || e.kind === 'wa.me' ? 'channel' : 'link');
+  return Object.values(per).sort((a, b) => (b.links + b.channels) - (a.links + a.channels));
+}
+
 function init(d){
   deps = d || {};
   try { loadAll(); } catch (e) { if (deps.log) deps.log('warn', 'radar', 'seed load: ' + e.message); }
@@ -372,4 +407,4 @@ function channelLinks(){
   }
   return out;
 }
-module.exports = { init, search, harvest, linksSummary, status, card, channelLinks };
+module.exports = { init, search, harvest, linksSummary, status, card, channelLinks, channelSearch, linkStats };

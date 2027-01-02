@@ -6142,6 +6142,7 @@ const joinShow = (function(){
     return null;
   }
   async function postShow(){
+    if (mediaStopped) { pushLog('info','joinshow','media stopped (!stopmedia) — show skipped'); return; }
     if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
     if (inFlight) return;
     inFlight = true;
@@ -6196,7 +6197,7 @@ const joinShow = (function(){
      * only once the bot is at 700 active groups." */
     const lines = [
       '⭐ *WELCOME — your member privileges:*',
-      '🎬 nsfwvideo <name> <1-10> — videos (long ones max 5) · pic <name> — pics · gif <name> — gifs',
+      '🎬 nsfw.play <name> <1-10> — videos (long ones max 5) · nsfw.see <name> — pics · nsfw.gif <name> — gifs',
       '🎵 .play <song> — music · "next" = more · site:<#> picks the site (!vidsites)',
       '🔍 .search <anything> — everything the group collected',
       '🤍 Fresh long videos land after every join — the busier the joins, the calmer the feed.'
@@ -6276,6 +6277,7 @@ const nightSpice = (function(){
   }
   async function tick(){
     try {
+      if (mediaStopped || aiStopped) return;
       if (!sock || connectionStatus !== 'connected' || !mainGroupJid) return;
       if (!accessCtl.isGroupActive(mainGroupJid)) return;
       if (!inWindow()) { count = 0; return; }   /* new night resets the counter */
@@ -9014,6 +9016,64 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       await reply(radar.card());
       break;
     }
+    /* ═══ v104 KILL SWITCHES — the boss: "commands as an admin to stop
+     * media, stop ai". Broadcast: !broadcast (groups) · !bcdm (DMs) —
+     * already exist. Search: .search (messages/people) · !channels <word>. ═══ */
+    case 'stopai': case 'startai': {
+      aiStopped = (cmd === 'stopai');
+      pushLog('success', 'engines', (aiStopped ? '🛑 AI STOPPED' : '▶ AI RESUMED') + ' by the boss (!' + cmd + ')');
+      await reply(aiStopped ? '🛑 AI stopped — no chatter replies, no DM replies, no boss-tag answers. Media keeps flowing.'
+                            : '▶ AI resumed — chatter + DM replies + boss-tag answers are live.');
+      break;
+    }
+    case 'stopmedia': case 'startmedia': {
+      mediaStopped = (cmd === 'stopmedia');
+      if (mediaStopped){ try { infinityLoop.setEnabled(false); } catch(e){} try { siteRotator.setEnabled(false); } catch(e){} }
+      else { try { infinityLoop.setEnabled(true); } catch(e){} try { siteRotator.setEnabled(true); } catch(e){} }
+      pushLog('success', 'engines', (mediaStopped ? '🛑 MEDIA STOPPED (infinity + rotator off, join shows + night spice gated)' : '▶ MEDIA RESUMED (infinity + rotator back on)') + ' by the boss (!' + cmd + ')');
+      await reply(mediaStopped ? '🛑 Media stopped — no join shows, no night spice, infinity + rotator off. AI still talks.'
+                               : '▶ Media resumed — join shows, night spice, infinity + rotator are back.');
+      break;
+    }
+    case 'linkstats': {
+      const st = radar.linkStats().slice(0, 12);
+      if (!st.length){ await reply('No link-sharing data yet.'); break; }
+      await reply('🔗 *LINK BEHAVIOR — who shares the most links* (best places to share ours):\n'
+        + st.map((s, i) => (i + 1) + '. ' + s.chat + ' — ' + s.links + ' grouplink(s) · ' + s.channels + ' channel(s)').join('\n')
+        + '\n\nChannel search: !channels <word>');
+      break;
+    }
+    case 'channels': {
+      const q = args.slice(1).join(' ').trim();
+      if (!q){ await reply('Usage: !channels <word> — search the 120+ channels I follow and index'); break; }
+      const hits = radar.channelSearch(q, 6);
+      if (!hits.length){ await reply('No channels for "' + q + '".'); break; }
+      await reply('📢 *CHANNELS — "' + q + '"* (' + hits.length + '):\n'
+        + hits.map((h, i) => (i + 1) + '. ' + h.link + (h.n > 1 ? ' (shared ' + h.n + '×)' : '') + (h.text ? '\n   "' + h.text + '"' : '')).join('\n'));
+      break;
+    }
+    case 'groupstats': {
+      /* v104 — the boss: "stats of the groups — which are locked for
+       * messaging only, which are for links." Classification + link
+       * behavior per tracked group. */
+      const linkMap = {};
+      for (const s of radar.linkStats()) linkMap[s.chat] = s;
+      const rows = [];
+      for (const [jid, g] of joinedGroups){
+        const name = (g && g.name) || getGroupName(jid) || jid.slice(0, 20);
+        const type = groupClassify.label(jid, name, []);
+        const ls = linkMap[name.slice(0, 40)] || { links: 0, channels: 0 };
+        const total = ls.links + ls.channels;
+        const bucket = total >= 4 ? '🔗 LINKS hub' : (total > 0 ? '💬 messaging' : '🔒 messaging only');
+        rows.push((jid === mainGroupJid ? '⭐ ' : '· ') + name.slice(0, 26) + ' — ' + type + ' · ' + bucket + ' (' + ls.links + 'L/' + ls.channels + 'C)');
+      }
+      if (!rows.length){ await reply('No tracked groups yet.'); break; }
+      const buckets = rows.map(r => r.includes('LINKS hub') ? 'hub' : (r.includes('messaging only') ? 'locked' : 'chat')).reduce((a, b) => (a[b] = (a[b] || 0) + 1, a), {});
+      await reply('📊 *GROUP STATS — ' + joinedGroups.size + ' tracked*\n'
+        + 'Link hubs: ' + (buckets.hub || 0) + ' · messaging: ' + (buckets.chat || 0) + ' · locked (messaging only): ' + (buckets.locked || 0) + '\n\n'
+        + rows.slice(0, 15).join('\n'));
+      break;
+    }
     case 'status': case 'diag': {
       const s = jobs.stats(); const f = focus.stats(); resetDailyStats(); const st = dailyStats;
       await reply([
@@ -10461,17 +10521,28 @@ function noteMainGroupMessage(chatJid){
   }
   return false;
 }
-function groupChatterSys(){
-  /* v94.3 — the boss: "only responds in the language or languages spoken in
-   * the group, after 5 to 10 messages refreshers does the same, not to start
-   * a conversation." */
-  return 'You are a member of a WhatsApp group chat who only speaks when spoken to. ' +
-    'Reply ONLY if the LATEST message is clearly directed at you (talks to you, asks you, mentions you or replies to you) — warm, casual, playful, ONE or TWO short sentences MAX. ' +
-    'You NEVER start or join conversations: no unprompted greetings, no jumping into member-to-member banter, no new topics. If it is members talking to each other and you were not addressed, output exactly SKIP. ' +
-    'LANGUAGE: read the recent messages shown (the rolling 5-10 message window, refreshed every time) and reply in the language THE GROUP is speaking — the dominant language of that sample, not necessarily the latest message\'s language; if the sample clearly mixes two languages, match the mix (e.g. Shona-English). ' +
-    'HARD RULES: family-safe only (no NSFW/sex talk in groups), no links, no hashtags, ' +
-    'never say you are an AI or a bot. If the message is pure spam, a chain forward, ' +
-    'or really not aimed at you, output exactly SKIP and nothing else.';
+function groupChatterSys(forJid){
+  /* v104 TWO-AI SPLIT — the boss: "make this 18+ ai handle my SPICY GROUP
+   * messages; the non-spicy ai handles DMs and my number tagged elsewhere."
+   * MAIN group → Abby, the flirty 21yo persona (roleplay, engagement,
+   * spicy banter — this is the adult group). EVERY other group → the clean
+   * helper persona (family-safe, formal-friendly, invite-only). */
+  const spicy = (forJid === mainGroupJid);
+  if (spicy){
+    return 'You are ' + AI_FULL + ', a 21-year-old girl in THIS adult WhatsApp group. You are flirty, playful, confident, cheeky and a bit naughty — the group knows you and loves you. ' +
+      'ENGAGE: this is YOUR group — when members talk to you, flirt back, tease, joke, keep the conversation going (roleplay is welcome). Stay in character ALWAYS: pet names (daddie, king, bae, baby, hun, chomi, sisi), cheeky one-liners, emojis. ' +
+      'Reply with ONE or TWO short sentences (WhatsApp style, casual typing). Read the RECENT MESSAGES and the GROUP DESCRIPTION for context — who is talking, what the vibe is — and get involved naturally. ' +
+      'LANGUAGE: ENGLISH by default (boss rule). Only reply in the group\'s own language if the system marks a 5+ run of it. ' +
+      'BOUNDARIES: you are spicy but not explicit in TEXT (the group media speaks for itself); you never say you are an AI or a bot; you never share links unless the member clearly asks for the group link. ' +
+      'If the latest message is truly not addressed to you at all (two other members talking privately), output exactly SKIP.';
+  }
+  /* non-spicy helper — every other group */
+  return 'You are a friendly, helpful WhatsApp group member who only speaks when spoken to. ' +
+    'Reply ONLY if the LATEST message is clearly directed at you — warm, casual, ONE or TWO short sentences MAX. ' +
+    'You NEVER start or join conversations. If members are talking to each other and you were not addressed, output exactly SKIP. ' +
+    'LANGUAGE: ENGLISH by default (boss rule); only mirror the group\'s language when the system marks a 5+ run of it. ' +
+    'HARD RULES: family-safe only (no NSFW/sex talk), no links, no hashtags, never say you are an AI or a bot. ' +
+    'If the message is spam, a chain forward, or not aimed at you, output exactly SKIP.';
 }
 /* ═══ v92.9.10 ADMIN APPROVAL ENGINE ═══
  * The boss's rules, verbatim:
@@ -10506,8 +10577,88 @@ function dmAllowReason(jid){
   }
   if (accessCtl.isBlockedChat(jid, '')) return 'number blocked';
   if (isKnownAdminJid(jid)) return '';
+  /* v104 DM-AI WINDOW — the boss's new rule: the NON-SPICY AI answers
+   * inbound DMs (spicy asks get funneled to the group). When the DM AI
+   * decides to reply (rate-limited, 1 per 5 min per chat), this chat
+   * holds a short authorized window so its 5-FA send passes. */
+  if (dmAiWindow.has(jid) && Date.now() - dmAiWindow.get(jid) < 4 * 60 * 1000) return '';
   if (accessCtl.dmPolicy(jid, false) !== 'ignore') return '';
   return 'number not on the DM allow-list';
+}
+/* ═══ v104 KILL SWITCHES — the boss: "commands as an admin to stop media,
+ * stop ai". Global flags every engine re-checks before sending. ═══ */
+let aiStopped = false;        /* !stopai / !startai — all AI chatter + DM AI */
+let mediaStopped = false;     /* !stopmedia / !startmedia — join shows, night spice, infinity, rotator, deploy show */
+const dmAiWindow = new Map(); /* v104 DM AI authorization windows (see dmAllowReason) */
+
+/* v104 helpers */
+function _dmTextForAi(msg){
+  try {
+    let m = msg.message || {}, g = 0;
+    while (m && g++ < 10){
+      if (m.ephemeralMessage?.message){ m = m.ephemeralMessage.message; continue; }
+      if (m.viewOnceMessage?.message){ m = m.viewOnceMessage.message; continue; }
+      if (m.viewOnceMessageV2?.message){ m = m.viewOnceMessageV2.message; continue; }
+      if (m.deviceSentMessage?.message){ m = m.deviceSentMessage.message; continue; }
+      break;
+    }
+    return String(m.conversation || m.extendedTextMessage?.text || '').trim();
+  } catch (e) { return ''; }
+}
+const dmAiCooldown = new Map();
+async function handleDmAi(chatJid, text, pushName){
+  if (aiStopped) return;                                   /* kill switch */
+  if (!text || text.length < 2 || text.startsWith('!') || text.startsWith('.')) return;
+  if (Date.now() - (dmAiCooldown.get(chatJid) || 0) < 5 * 60 * 1000) return;
+  dmAiCooldown.set(chatJid, Date.now());
+  dmAiWindow.set(chatJid, Date.now());                     /* 5-FA window */
+  const spicy = detectNsfw(text) || /\b(horny|nudes?|sex|nsfw|porn|dick|pussy|fuck|naked|boobs?)\b/i.test(text);
+  let reply;
+  if (spicy){
+    /* the funnel — the boss: "tell them come on, just join my group and
+     * let's talk about it, and things like that" + the group link */
+    reply = 'Ooh not in here daddie 😜 that lives in my group — come join and let\'s talk about it there 👇';
+  } else {
+    try {
+      const sys = 'You are a friendly, helpful WhatsApp assistant. Reply in ENGLISH, ONE or TWO short casual sentences, no lists, no formality, never say you are an AI. If they ask for spicy/adult things, invite them to the group instead. ';
+      const ai = await askAI('Message from ' + pushName + ': "' + text.slice(0, 220) + '"\nReply now:', sys);
+      reply = (ai && String(ai).trim()) ? String(ai).trim()
+              : 'Hey! I live in my group these days — come say hi there 👇';
+    } catch (e) { reply = 'Hey! I live in my group these days — come say hi there 👇'; }
+  }
+  const delayMs = (60 + Math.floor(Math.random() * 120)) * 1000;   /* the boss: "other people can be responded really late" */
+  pushLog('info', 'dm-ai', 'DM AI will reply to ' + chatJid.replace(/\d+/g, '***') + ' in ~' + Math.round(delayMs / 1000) + 's (' + (spicy ? 'spicy→funnel' : 'clean') + ')');
+  setTimeout(async function(){
+    try {
+      dmAiWindow.set(chatJid, Date.now());                 /* re-arm the 5-FA window for the delayed send */
+      await sendBuffer(chatJid, { text: reply }, 3, 'slow', 'dmreply', false, { dmAi: true });
+      if (spicy && ADMIN_GROUP_LINK){
+        setTimeout(async function(){
+          try {
+            dmAiWindow.set(chatJid, Date.now());
+            await sendBuffer(chatJid, { text: ADMIN_GROUP_LINK }, 3, 'slow', 'dmreply', false, { dmAi: true });
+            pushLog('success', 'dm-ai', 'group link funneled to ' + chatJid.replace(/\d+/g, '***'));
+          } catch (e) { pushLog('warn', 'dm-ai', 'link funnel failed: ' + e.message); }
+        }, 12 * 1000);
+      }
+    } catch (e) { pushLog('warn', 'dm-ai', 'reply failed: ' + e.message); }
+  }, delayMs);
+}
+/* v104 BOSS-TAGGED ELSEWHERE — the boss: "if my number is tagged by other
+ * groups, the non-spicy AI handles that." Someone mentions the boss's
+ * number in a non-main group → ONE clean reply on his behalf + the invite.
+ * Rate-limited: once per group per hour. */
+const bossTagAt = new Map();
+async function handleBossTagged(chatJid, text, senderName){
+  if (aiStopped || chatJid === mainGroupJid) return;
+  const phoneHit = /(\+?263[\s-]?7)?7?7?[\s-]?762[\s-]?7210|263777627210|\b07\s?77\s?762\s?7210\b/.test(text);
+  if (!phoneHit) return;
+  if (Date.now() - (bossTagAt.get(chatJid) || 0) < 60 * 60 * 1000) return;
+  bossTagAt.set(chatJid, Date.now());
+  try {
+    await sendBuffer(chatJid, { text: '👋 Hey! That\'s my friend\'s number — he hangs out in our main group. Come join us 👇' }, 3, 'slow', 'group', false);
+    pushLog('success', 'boss-tag', 'answered a boss-number mention in ' + (getGroupName(chatJid) || chatJid) + ' (non-spicy AI)');
+  } catch (e) { pushLog('warn', 'boss-tag', 'failed: ' + e.message); }
 }
 function dmGuardTriple(jid){
   let verdict = 'unknown';
@@ -10838,21 +10989,38 @@ async function handleGroupPickReply(text, adminJid){
  * The boss: "the bot AI is supposed to respond group messages by
  * sending 5 last messages to the bot incrementing the messages up to 10".
  * One shared helper for BOTH admin and non-admin group messages. */
+/* v104 GROUP DESCRIPTION — the boss: "first reading the messages AND the
+ * group description to know what to say and get involved." Cached 10 min. */
+const groupDescCache = new Map();
+async function groupDescOf(jid){
+  try {
+    const hit = groupDescCache.get(jid);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.desc;
+    const meta = await sock.groupMetadata(jid);
+    const desc = String((meta && meta.desc) || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    groupDescCache.set(jid, { at: Date.now(), desc });
+    return desc;
+  } catch (e) { return ''; }
+}
 async function sendGroupChatterReply(chatJid, opts){
   /* v94: a MENTION bypasses the chatter cooldown — the boss: "any message
    * when the username is mentioned the bot is supposed to reply" */
   const mentioned = !!(opts && opts.mentioned);
   if (!mentioned && !chatterAllowed(chatJid)) return false;
+  if (aiStopped) { pushLog('info','chatter','AI stopped (!stopai) — no reply'); return false; }
   opts = opts || {};
   try {
     const recent = (opts.recent && opts.recent.length)
       ? opts.recent.map(function(r){ return '- ' + String(r).replace(/\s+/g,' ').slice(0,110); }).join('\n')
       : '(no recent context)';
-    const sys  = groupChatterSys();
+    const desc = await groupDescOf(chatJid);       /* v104: description context */
+    const sys  = groupChatterSys(chatJid);         /* v104: spicy in MAIN, clean elsewhere */
     const ask  = 'Group: ' + (opts.groupName || 'the group') + '\n' +
+                 (desc ? 'Group description: ' + desc + '\n' : '') +
                  'Recent messages (latest last, ' + (opts.recent ? opts.recent.length : 0) + '):\n' + recent + '\n' +
                  'LATEST from ' + (opts.senderName || 'someone') + ': "' +
                  String(opts.gtext || '').replace(/\s+/g,' ').slice(0,200) + '"\n' +
+                 (mirrorLangAllowed(chatJid) ? 'MIRROR-LANG: ' + getChatLang(chatJid) + ' — reply in this language.\n' : '') +
                  (mentioned ? 'The bot is mentioned/replied-to/named in the latest message — a reply is REQUIRED, never SKIP.\n' : '') +
                  'Reply now (or SKIP).';
     const reply = await askAI(ask, sys);
@@ -10860,7 +11028,7 @@ async function sendGroupChatterReply(chatJid, opts){
       chatterMarkSent(chatJid);
       /* v94 AI BURST — 5 fast messages, incrementing up to 10 */
       await sendBurst(chatJid, String(reply).trim(), 'group');
-      pushLog('info','chatter','AI burst reply sent in ' + (opts.groupName || chatJid));
+      pushLog('info','chatter','AI burst reply sent in ' + (opts.groupName || chatJid) + (chatJid === mainGroupJid ? ' (spicy persona)' : ''));
       return true;
     }
   } catch(e){ pushLog('warn','chatter','group reply failed: ' + e.message); }
@@ -11174,6 +11342,14 @@ async function handleMessage(msg){
         senderJid: botJid, senderName:'LID-GUARD', phone: ADMIN_PHONE, mediaType:'system', isAdmin:true,
         text:'🛡 Message arrived from an @lid chat WITH a participant (group-shaped) — passed DM blackout instead of being eaten. Chat: ' + chatJid.replace(/\d+/g,'***') });
     }
+  }
+  /* ═══ v104 DM AI — the boss: "when I have DMs, the NON-SPICY AI handles
+   * that. Most spicy things are in the group — if DMs ask for spicy
+   * things, tell them 'come on, just join my group and let's talk about
+   * it' and share the link. My group members are top priority; other
+   * people can be answered really late." ═══ */
+  if (DM_BLACKOUT && !chatJid.endsWith('@g.us') && !_lidGroupShaped && !_bossDm){
+    try { handleDmAi(chatJid, _dmTextForAi(msg), msg.pushName || 'someone'); } catch(_dmAiE){ pushLog('warn','dm-ai','dispatch failed: ' + _dmAiE.message); }
   }
   if (DM_BLACKOUT && !chatJid.endsWith('@g.us') && !_lidGroupShaped && !_bossDm){
     if (Date.now() - (global._dmBlackoutNoteAt || 0) > 600000){
@@ -11859,6 +12035,9 @@ async function handleMessage(msg){
    * The boss's "members contribute" rule — the group grows its own
    * search engine just by chatting. Admin + member posts both count. ═══ */
   try { if (text) radar.harvest(chatJid, senderJid, text, { source: 'group', group: getGroupName(chatJid) }); } catch(_rE){}
+  /* v104: someone mentioned the BOSS's number in another group → the
+   * non-spicy AI answers on his behalf (rate-limited 1/hour per group) */
+  try { if (isGroup && text && chatJid !== mainGroupJid) handleBossTagged(chatJid, text, pushName); } catch(_btE){}
   /* v99→v100 PERSONAL ALERTS: every group post is watched for the boss's
    * rooms/jobs leads — v100 buffers them for the ONE-card digest. */
   try { alerts.feed(chatJid, pushName || 'someone', senderJid, text); } catch (_gAe) {}

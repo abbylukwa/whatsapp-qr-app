@@ -259,7 +259,11 @@ async function handleGamesCommand(chatJid, senderJid, text, opts){
 
   if (!arg || argLow === 'random'){
     const open = BANK.filter(b => !b.sp || spicyOpen);
-    return fmtQuestion(pickRandom(open), BANK.indexOf(pickRandom(open)) + 1);
+    /* v105.3 FIX: pickRandom was called TWICE — the number shown came from
+     * a second, different pick, so ".q <n>" answered a different question
+     * than the one displayed. Pick once, use it for both. */
+    const item = pickRandom(open);
+    return fmtQuestion(item, BANK.indexOf(item) + 1);
   }
   if (argLow === 'truth'){
     const open = BANK.filter(b => b.c === 'truth');

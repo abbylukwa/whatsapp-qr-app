@@ -123,6 +123,11 @@ function stats(){
 const FOLLOW_FILE = path.join(DIR, 'follow-state.json');
 let followState = { done: {}, queue: [], runStart: 0, running: false, reported: false, followed: 0, failed: 0 };
 try { followState = Object.assign(followState, JSON.parse(fs.readFileSync(FOLLOW_FILE, 'utf8')) || {}); } catch (e) {}
+/* v105.3: a crash between a save and the running-flag clear (pre-fix) or
+ * mid-run leaves running:true on disk — restored here it bricks the queue
+ * forever (followOne's first guard returns null). A fresh boot can never
+ * legitimately be mid-run: force-reset the flag. */
+followState.running = false;
 function saveFollow(){
   try { fs.mkdirSync(DIR, { recursive: true });
         fs.writeFileSync(FOLLOW_FILE, JSON.stringify(followState, null, 1)); } catch (e) {}
@@ -177,8 +182,12 @@ async function followOne(sock){
   followState.done[item.key] = { at: Date.now(), result };
   if (result === 'ok' || result === 'joined') followState.followed++; else followState.failed++;
   const finished = followState.queue.length === 0;
-  saveFollow();
+  /* v105.3 FIX: running was cleared AFTER saveFollow — the disk file always
+   * said running:true, so any crash/redeploy mid-run restored a queue that
+   * returned null forever (the 'persistent' auto-follow silently bricked).
+   * Clear the flag FIRST, then persist; plus load() force-resets it (belt). */
   followState.running = false;
+  saveFollow();
   return { item, result, finished,
            summary: { followed: followState.followed, failed: followState.failed, left: followState.queue.length } };
 }

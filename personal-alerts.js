@@ -80,7 +80,15 @@ function feed(chatJid, senderName, senderPhone, text){
   state.total++;
   const hour = Math.floor(Date.now() / 3600000);
   if (hour !== state.sentHour){ state.sentHour = hour; state.hourCount = 0; }
-  if (state.hourCount >= 6) return null;             /* boss inbox cap */
+  if (state.hourCount >= 6){
+    /* v105.3 FIX: seen was marked + the lead dropped BEFORE the cap check —
+     * hit #7 in a busy hour could NEVER alert again (silent data loss of
+     * exactly the housing/job leads the boss ordered alerts for). Capped
+     * leads now stay UN-seen: the next quiet hour picks them up. */
+    delete state.seen[h];
+    save();
+    return null;
+  }
   state.hourCount++;
   save();
   const where = String(chatJid || '');

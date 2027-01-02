@@ -72,6 +72,14 @@ function load(){
     const raw = fs.readFileSync(STATE_FILE, 'utf8');
     const d = JSON.parse(raw);
     tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    /* v105.3: done tasks accumulate forever (memory + disk, rewritten in
+     * full on every save) — a weeks-lived box slowly walks into OOM/ENOSPC.
+     * Keep the last 20 done tasks as history, drop the rest at LOAD time. */
+    const done = tasks.filter(t => t.status === 'done');
+    if (done.length > 20){
+      tasks = tasks.filter(t => t.status !== 'done').concat(done.slice(-20));
+      save();
+    }
   } catch (e) { tasks = []; }
   rebuildTargetSet();
 }
@@ -212,6 +220,12 @@ async function deliverNext(t){
     t.status = 'done';
     t.note = 'completed ' + new Date().toISOString().slice(0, 16);
     log('success', 'task ' + t.id + ' DONE — ' + t.sent + ' sent, ' + t.failed + ' failed');
+    /* v105.3: free the heavy payload — items/targets kept a full wave plan
+     * in memory forever after completion; counters stay for !broadcast status. */
+    t.items = [];
+    t.targets = [];
+    const done = tasks.filter(x => x.status === 'done');
+    if (done.length > 20) tasks = tasks.filter(x => x.status !== 'done').concat(done.slice(-20));
     try { deps && deps.onDone && deps.onDone(t); } catch (e) {}
   }
   rebuildTargetSet();

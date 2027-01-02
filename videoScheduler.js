@@ -232,6 +232,18 @@ async function tick(){
     const hk = hourKey();
     if (state.lastHourKey === hk) return;
     if (!SCHED_HOURS.includes(harareHour())) return;
+    /* v105.3: auto videos live in the 9pm–1am window only (boss rule) —
+     * the scheduler's SCHED_HOURS (0,4,8,12,16,20) mostly fall OUTSIDE it,
+     * so an enabled scheduler used to drop 15 videos at noon/4pm/8am.
+     * Outside the night window the run is skipped; asked-for member
+     * videos ("video <q>") are served by their own path, never gated. */
+    const h = harareHour();
+    if (!(h >= 21 || h < 1)){
+        state.lastHourKey = hk;      /* consume the slot — no catch-up later */
+        saveState();
+        deps.log('info', 'sched', `scheduled run SKIPPED — Harare ${String(h).padStart(2,'0')}:00 is outside the 9pm–1am auto-video window (v105.3)`);
+        return;
+    }
     state.lastHourKey = hk;
     saveState();
     deps.log('info', 'sched', `scheduled run starting (Harare ${String(harareHour()).padStart(2, '0')}:00)`);

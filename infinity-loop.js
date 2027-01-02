@@ -169,9 +169,21 @@ async function dropOnce(targetJid){
         const r1 = await deliverKind(kind, q, jid);
         sent = r1.sent; failed = r1.failed; candidates = r1.candidates;
         /* EMPTY-POOL FALLBACK — a kind whose search yields NOTHING is
-         * substituted by the next kind's drop, so every cycle delivers. */
+         * substituted by the next kind's drop, so every cycle delivers.
+         * v105.3: the fallback must respect the 9pm–1am auto-video gate —
+         * a daytime empty image cycle used to substitute a VIDEO (bypassing
+         * the gate at the top of dropOnce). Walk the sequence to the next
+         * NON-video kind instead. */
         if (!candidates){
-            const altKind = seq[(state.cycleIdx + 1) % seq.length];
+            let altKind = seq[(state.cycleIdx + 1) % seq.length];
+            if (altKind === 'video' && typeof deps.nightVideoWindow === 'function' && !deps.nightVideoWindow()){
+                for (let s = 0; s < seq.length; s++){
+                    const k2 = seq[(state.cycleIdx + 1 + s) % seq.length];
+                    if (k2 !== 'video'){ altKind = k2; break; }
+                }
+                if (altKind === 'video') altKind = 'image';   /* all-video seq — degrade to pics */
+                log('info', 'daytime empty-pool fallback rerouted to [' + altKind + '] (auto videos are 9pm–1am only, v105.3)');
+            }
             const altQ = nextQuery(altKind);
             log('warn', '[' + kind + '] "' + q + '" came back empty — substituting [' + altKind + '] "' + altQ + '"');
             usedKind = altKind; usedQ = altQ;

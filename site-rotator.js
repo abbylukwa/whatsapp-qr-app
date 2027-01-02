@@ -164,6 +164,14 @@ async function runWave(){
                         if (budget <= 0) break;
                     }
                 } else {                                   /* video */
+                    /* v105.3: auto videos ride the 9pm–1am window only
+                     * (boss rule) — a video site outside the window is
+                     * SKIPPED (its turn passes; image/gif sites carry the
+                     * wave). Asked-for member videos are never gated. */
+                    if (typeof deps.nightVideoWindow === 'function' && !deps.nightVideoWindow()){
+                        summary.skippedNight = (summary.skippedNight || 0) + 1;
+                        continue;
+                    }
                     summary.sites++; kindsUsed++;
                     const perSite = size < 20 ? 1 : VIDEO_PER_SITE;
                     for (let i = 0; i < perSite && budget > 0; i++){

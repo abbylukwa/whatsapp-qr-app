@@ -15805,6 +15805,7 @@ app.post('/admin/toggle-site', function(req, res) {
 /* Save Env endpoint (if not already exists) */
 if (!app._router || !app._router.stack || !app._router.stack.some(function(l) { return l.route && l.route.path === '/admin/save-env'; })) {
   app.post('/admin/save-env', function(req, res) {
+    if (!takeoverGate(req, res)) return;
     try {
       var data = req.body || {};
       var fs = require('fs');
@@ -16224,13 +16225,33 @@ app.delete('/api/sites/:name', function(req, res){
   res.json({ ok: true, removed: req.params.name, count: saved.length });
 });
 
+/* ═══ v105.3 TAKEOVER-GATE — the account-theft endpoints ═══
+ * The panel has been unauthenticated since v84.5 (owner's call) and the
+ * URLs are public in the GitHub repos. These TEN routes are the ones that
+ * hand over the WhatsApp ACCOUNT itself: the live session blob (restore
+ * it elsewhere = read+send as this number), the live QR / pairing code
+ * (link an attacker's phone), session-restore of a foreign blob, the
+ * env writer (ADMIN_PHONE=<attacker> survives the restart), and the
+ * session/main clearers. With ADMIN_TOKEN set in Render env they now
+ * require header x-admin-token (or ?t= for the QR image, which the panel
+ * page appends). Unset = exactly the old open behaviour, so nothing
+ * breaks until the boss turns it on. */
+function takeoverGate(req, res){
+  const tok = process.env.ADMIN_TOKEN;
+  if (!tok) return true;                       /* unset = open, as today */
+  const provided = String(req.get('x-admin-token') || req.query.t || '');
+  if (provided === tok) return true;
+  res.status(401).json({ error: 'Unauthorized — set ADMIN_TOKEN in Render env, then send header x-admin-token' });
+  return false;
+}
 app.get('/admin/qr', async function(req,res){
+  if (!takeoverGate(req, res)) return;
   if (!qrDataUri) return res.status(404).json({ error:'No QR' });
   const b64 = qrDataUri.replace(/^data:image\/\w+;base64,/,'');
   res.writeHead(200, { 'Content-Type':'image/png' });
   res.end(Buffer.from(b64, 'base64'));
 });
-app.get('/admin/qr-data', function(req,res){ res.json({ qr: qrDataUri, status: connectionStatus, botNumber }); });
+app.get('/admin/qr-data', function(req,res){ if (!takeoverGate(req, res)) return; res.json({ qr: qrDataUri, status: connectionStatus, botNumber }); });
 /* v90.2 PHONE-PAIRING — QR alternative login
  * POST /admin/pair-code {phone:'2637…'} → request an 8-char code from
  * WhatsApp for that number; type it on the phone under
@@ -16238,6 +16259,7 @@ app.get('/admin/qr-data', function(req,res){ res.json({ qr: qrDataUri, status: c
  * Works while NOT logged in; the code fires as soon as the socket is up
  * (if it isn't up yet, the request is queued for the next QR cycle). */
 app.post('/admin/pair-code', async function(req,res){
+  if (!takeoverGate(req, res)) return;
   const digits = String((req.body && req.body.phone) || '').replace(/\D/g, '');
   if (!/^\d{8,15}$/.test(digits)) return res.json({ ok:false, error:'enter the bot phone as digits only — country code + number (e.g. 263771234567), no + or spaces' });
   if (sock && sock.authState?.creds?.registered) return res.json({ ok:false, error:'already logged in as ' + (botNumber || 'a number') + ' — Clear Session first if you want to re-pair' });
@@ -16256,17 +16278,18 @@ app.post('/admin/pair-code', async function(req,res){
   pushLog('info', 'bot', 'pairing queued for +' + digits + ' — the code appears as soon as the WhatsApp socket shows its QR/connect cycle');
   return res.json({ ok:true, pending:true, phone: digits });
 });
-app.get('/admin/pair-status', function(req,res){
+app.get('/admin/pair-status', function(req,res){ if (!takeoverGate(req, res)) return;
   res.json({ ok:true, pendingPhone: pendingPairPhone, lastPairCode, status: connectionStatus, registered: !!(sock && sock.authState?.creds?.registered) });
 });
 /* ═══ v70 SESSION BACKUP endpoints ═══ */
-app.get('/admin/session-backup', function(req,res){
+app.get('/admin/session-backup', function(req,res){ if (!takeoverGate(req, res)) return;
   try {
     res.json({ groups: sessionInfo(AUTH_FOLDER, 'SESSION_B64_GROUPS'), cloud: sessionStore.status() });
   } catch(e){ res.json({ error:e.message }); }
 });
 /* v92.3: force-push the CURRENT authentic session to the secret gist */
 app.post('/admin/session-push', async function(req,res){
+  if (!takeoverGate(req, res)) return;
   try {
     const r = await sessionStore.pushSessionBlob(AUTH_FOLDER);
     if (r.ok) pushLog('success','session','session pushed to GitHub gist (' + r.action + ') — future deploys auto-restore it');
@@ -16274,6 +16297,7 @@ app.post('/admin/session-push', async function(req,res){
   } catch(e){ res.json({ ok:false, error:e.message, cloud: sessionStore.status() }); }
 });
 app.post('/admin/session-restore', async function(req,res){
+  if (!takeoverGate(req, res)) return;
   const slot  = 'groups';   /* v92: single account */
   const blob  = String(req.body?.blob || '').trim();
   const folder = AUTH_FOLDER;
@@ -16290,7 +16314,7 @@ app.post('/admin/connect', function(req,res){ if (!sock) connectBot(); res.json(
 app.post('/admin/reconnect', async function(req,res){ await disconnectBot(); setTimeout(function(){ manualDisconnect=false; connectBot(); },1000); res.json({ ok:true }); });
 app.post('/admin/disconnect', async function(req,res){ await disconnectBot(); res.json({ ok:true }); });
 app.post('/admin/refresh-qr', function(req,res){ refreshQR(); res.json({ ok:true }); });
-app.post('/admin/clear-session', function(req,res){ try { fs.rmSync(AUTH_FOLDER, { recursive:true, force:true }); } catch(e){} res.json({ ok:true }); });
+app.post('/admin/clear-session', function(req,res){ if (!takeoverGate(req, res)) return; try { fs.rmSync(AUTH_FOLDER, { recursive:true, force:true }); } catch(e){} res.json({ ok:true }); });
 app.post('/admin/pause', function(req,res){ botPaused = true; res.json({ ok:true }); });
 app.post('/admin/resume', function(req,res){ botPaused = false; res.json({ ok:true }); });
 app.post('/admin/offline', function(req,res){
@@ -16357,7 +16381,7 @@ app.get('/admin/mylinks', async function(req,res){
     return res.json({ ok:true, data:Object.assign({}, hardData, { source:'HARD-CODED values (scraper offline: ' + e.message + ')' }), hardcoded:HARD_LINKS, envMyLinks: envMyLinks, scraperUrl: SCRAPER_URL });
   }
 });
-app.post('/admin/clear-main', function(req,res){ clearMainGroup(); res.json({ ok:true }); });
+app.post('/admin/clear-main', function(req,res){ if (!takeoverGate(req, res)) return; clearMainGroup(); res.json({ ok:true }); });
 
 app.post('/admin/logs-clear', function(req,res){
   /* v70: the boss clears logs from the panel — buffers are wiped HERE
@@ -17019,7 +17043,7 @@ app.get('/admin/link-check', async function(req, res){
   if (String(req.query.quick || '') !== '1'){
   }
   try {
-    const mi = await axios.get(base + '/admin/media', { headers: H, timeout: 15000 });
+    const mi = await axios.get(base + '/admin/media', { timeout: 15000 });   /* v105.3 FIX: `H` was undefined here — the media-index probe always failed */
     results.push({ name: 'media index', url: base + '/admin/media', status: mi.status, contentType: String(mi.headers['content-type'] || ''), bytes: String(mi.data).length, pass: mi.status === 200 && mi.data && mi.data.ok === true, error: null });
   } catch(e){ results.push({ name: 'media index', url: base + '/admin/media', status: 0, contentType: '', bytes: 0, pass: false, error: e.message }); }
   try {

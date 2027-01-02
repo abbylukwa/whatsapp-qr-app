@@ -139,7 +139,7 @@ check('every inbound message gets a verdict (traceInbound exists + wired at the 
 check('undecryptable arrivals are VISIBLE on the panel (CRYPTO system line)', /senderName:'CRYPTO'/.test(srv));
 check('focus-lock drops announce themselves on the panel (FOCUS-LOCK system line)', /senderName:'FOCUS-LOCK'/.test(srv));
 check('storm self-heal fires at 3 undecryptable with zero decrypted (was 15 — unreachable for a 1-group bot)', /decryptedSinceConnect === 0 && undecryptableCount >= 3/.test(srv));
-check('X-ray endpoint /debug/inbound exposes connection + counters + trace', /app\.get\('\/debug\/inbound'/.test(srv) && /inboundTrace\.slice\(-60\)/.test(srv));
+check('X-ray endpoint /debug/inbound exposes connection + counters + trace', /app\.get\('\/debug\/inbound'/.test(srv) && /inboundTrace\.slice\(-80\)/.test(srv));
 check('stale/focus/dup/echo/flood drops all carry trace reasons', (srv.match(/traceInbound\(/g) || []).length >= 10);
 
 console.log('\n════════════════════════════════════════════════');

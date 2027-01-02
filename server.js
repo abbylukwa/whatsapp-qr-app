@@ -8476,6 +8476,12 @@ async function handleAdminCommand(text, chatJid, msg, opts={}){
       }
       break;
     }
+    case 'repair': case 're-pair': case 'repai': {
+      /* v102.2.1: the boss orders the wipe DIRECTLY — skips the ladder. */
+      await reply('🔧 Manual re-pair ordered — wiping the stale session now. Fresh QR appears on the panel in seconds: open ' + (SELF_KEEPALIVE_URL || 'the panel') + '/admin and scan with the bot phone (WhatsApp → Linked devices → Link a device). Members must re-send whatever I missed while deaf.');
+      await mainDeafBossRepair();
+      break;
+    }
     /* ═══ MULTI-PLATFORM COMMANDS — Facebook, YouTube, Twitter, TikTok ═══ */
     case 'fb': case 'facebook': {
       const fbAction = (args[1] || 'status').toLowerCase();
@@ -12928,9 +12934,9 @@ async function mainDeafMembershipCheck(S){
     return 'member';
   } catch(e){ pushLog('warn','deaf-alarm','MAIN metadata check failed: ' + e.message); return 'unknown'; }
 }
-async function mainDeafRepair(reason){
+async function mainDeafRepair(reason, force){
   const now = Date.now();
-  if (now - mainDeaf.lastRepairAt < MAIN_REPAIR_COOLDOWN){ pushLog('info','deaf-alarm','re-pair skipped — cooldown active'); return; }
+  if (!force && now - mainDeaf.lastRepairAt < MAIN_REPAIR_COOLDOWN){ pushLog('info','deaf-alarm','re-pair skipped — cooldown active'); return; }
   mainDeaf.lastRepairAt = now;
   mainDeafNotify('⚠️ MAIN group is still DEAF (' + reason + ') — no member message delivered while everything else works.\n\nI am wiping the stale session and showing a FRESH QR on the panel right now. ONE scan:\n1. Open ' + (SELF_KEEPALIVE_URL || 'the panel URL') + '/admin\n2. WhatsApp (bot phone) → Linked devices → Link a device → scan\n\nMessages sent while I was deaf are lost — ask the members to send them again after the scan.');
   pushLog('error','deaf-alarm','SELF-HEAL: wiping stale session (reason: ' + reason + ') — fresh QR in 2s.');
@@ -13016,6 +13022,11 @@ function mainDeafPingAuthorized(){
     return true;
   }
   return false;
+}
+async function mainDeafBossRepair(){
+  /* v102.2.1: the boss can order the wipe DIRECTLY — no ladder wait. */
+  await mainDeafRepair('boss command', true);
+  mainDeaf.stage = 0; mainDeaf.deafSince = 0;
 }
 function startAdminLogDigest(){
   /* v70: the WhatsApp ERROR DIGEST IS OFF BY DEFAULT — the boss wants
@@ -14113,7 +14124,8 @@ app.get('/debug/inbound', function(req, res){
       note: 'undecryptable = arrived with keys this session does not have (stale snapshot); self-heal wipes + fresh QR at 3 with zero decrypted'
     },
     revival: { revivedCount: revivedCount, chats: [...revivedThisBoot], perBootCap: REVIVE_MAX_PER_BOOT },
-    trace: inboundTrace.slice(-60)
+    mainMonitor: { lastMainUpsertAgoS: Math.round((Date.now() - mainDeaf.lastMainUpsertAt)/1000), stage: mainDeaf.stage, deafSinceAgoS: mainDeaf.deafSince ? Math.round((Date.now() - mainDeaf.deafSince)/1000) : 0, lastRepairAgoMin: mainDeaf.lastRepairAt ? Math.round((Date.now() - mainDeaf.lastRepairAt)/60000) : null, trackedKeys: mainDeaf.recentKeys.length },
+    trace: inboundTrace.slice(-80)
   });
 });
 /* v88: registry health + music provider status — panel + crash tests read this */

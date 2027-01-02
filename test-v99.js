@@ -63,7 +63,7 @@ check('search misses nothing → empty', ch.search('zzzznope') !== null && ch.se
 check('upsert hook captures channel posts', /channelsMod\.isNewsletterJid\(_nj\)/.test(srv) && /channelsMod\.capture\(_nj/.test(srv));
 check('!chan command wired', /case 'chan': case 'channels':/.test(srv));
 check('react is rate-limited', typeof ch.canReact === 'function');
-check('follow feature-detects Baileys newsletter API', fs.readFileSync(path.join(__dirname, 'channels.js'), 'utf8').includes('newsletterSubscribe'));
+check('follow uses the REAL Baileys API (metadata→follow)', fs.readFileSync(path.join(__dirname, 'channels.js'), 'utf8').includes("newsletterMetadata('INVITE', code)") && fs.readFileSync(path.join(__dirname, 'channels.js'), 'utf8').includes('newsletterFollow(jid)'));
 
 
 console.log('\n── 7. v100 AUTO-FOLLOW (105 channels, 15-30s pace, ONE report) ──');

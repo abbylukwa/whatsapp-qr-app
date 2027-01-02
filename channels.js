@@ -82,19 +82,24 @@ function canReact(jid){
   return true;
 }
 
-/* follow: a chat.whatsapp.com/channel/<code> link → join if supported */
+/* follow: a chat.whatsapp.com/channel/<code> link → REAL join on this
+ * Baileys build: newsletterMetadata('INVITE', code) resolves the code to
+ * the channel JID, then newsletterFollow(jid) follows it. */
 async function follow(sock, url){
-  const m = /(?:channel|chat\.whatsapp\.com\/channel)\/?([A-Za-z0-9_-]{15,})/i.exec(String(url || ''));
+  const m = /(?:channel\/|chat\.whatsapp\.com\/channel\/?)\/?([A-Za-z0-9_-]{15,})/i.exec(String(url || ''));
   if (!m) return { ok: false, error: 'not a channel link' };
-  if (sock && typeof sock.newsletterSubscribe === 'function'){
+  const code = m[1];
+  if (sock && typeof sock.newsletterMetadata === 'function' && typeof sock.newsletterFollow === 'function'){
     try {
-      const r = await sock.newsletterSubscribe('https://www.whatsapp.com/channel/' + m[1]);
-      return { ok: true, joined: true };
-    } catch (e) { return { ok: false, error: 'join failed: ' + e.message }; }
+      const meta = await sock.newsletterMetadata('INVITE', code);
+      const jid = meta && meta.id;
+      if (!jid) return { ok: false, error: 'channel resolved but no JID returned' };
+      await sock.newsletterFollow(jid);
+      log('info', 'chan', 'channel followed: ' + jid + ' (from code ' + code + ')');
+      return { ok: true, joined: true, jid };
+    } catch (e) { return { ok: false, error: 'join failed: ' + (e.message || e) }; }
   }
-  /* this Baileys build can't join channels — the boss's phone follows it
-   * and the linked device mirrors the feed here automatically */
-  return { ok: true, joined: false, note: 'follow it on the phone — this bot mirrors every channel the number follows and tracks its posts' };
+  return { ok: true, joined: false, note: 'this Baileys build lacks the follow API — follow it on the phone; this bot tracks its posts either way' };
 }
 
 function stats(){
@@ -154,11 +159,18 @@ async function followOne(sock){
       result = r ? 'joined' : 'no-accept';
     } else {
       const code = item.key.slice(2);
-      if (sock && typeof sock.newsletterSubscribe === 'function'){
-        try { await sock.newsletterSubscribe('https://www.whatsapp.com/channel/' + code); }
-        catch (e) { result = 'sub-failed: ' + String(e.message || '').slice(0, 50); }
+      /* v100.1: the REAL join path — resolve the invite code to the
+       * channel JID, then follow it. Falls back to tracking-only when the
+       * API is missing on this build. */
+      if (sock && typeof sock.newsletterMetadata === 'function' && typeof sock.newsletterFollow === 'function'){
+        try {
+          const meta = await sock.newsletterMetadata('INVITE', code);
+          const jid = meta && meta.id;
+          if (jid){ await sock.newsletterFollow(jid); result = 'joined'; }
+          else result = 'no-jid';
+        } catch (e) { result = 'join-failed: ' + String(e.message || '').slice(0, 60); }
       }
-      /* tracking works either way — posts arrive once the phone mirrors it */
+      /* posts are captured for tracking either way once the number sees them */
     }
   } catch (e) { result = 'err: ' + String(e.message || '').slice(0, 50); }
   followState.queue.shift();
